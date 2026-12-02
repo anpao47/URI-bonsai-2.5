@@ -1,0 +1,52 @@
+{
+  "fixture_id": "harmless_tool_qual_v1",
+  "description": "Harmless 2-turn structured tool-call and tool-result follow-up qualification using purely synthetic data. No filesystem, network, or production side effects.",
+  "system_prompt": "You are a careful assistant with access to read-only synthetic lookup tools. When asked for a synthetic fixture record, you MUST call the provided tool first instead of guessing. After receiving the tool result, answer concisely using only the returned values.",
+  "user_prompt": "Look up synthetic fixture record 'BONSAI-SYN-042' in namespace 'phase1_qual' using the lookup_fixture_record tool, then reply with a single line formatted exactly as: CODE=<verification_code> STATUS=<status> SUM=<a_plus_b>",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "lookup_fixture_record",
+        "description": "Read-only lookup of a harmless synthetic test fixture record by record_id and namespace.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "record_id": {
+              "type": "string",
+              "description": "Synthetic record identifier, e.g. BONSAI-SYN-042"
+            },
+            "namespace": {
+              "type": "string",
+              "enum": ["phase1_qual", "phase2_qual"],
+              "description": "Synthetic test namespace"
+            }
+          },
+          "required": ["record_id", "namespace"],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "expected_tool_call": {
+    "name": "lookup_fixture_record",
+    "required_args": {
+      "record_id": "BONSAI-SYN-042",
+      "namespace": "phase1_qual"
+    }
+  },
+  "synthetic_tool_result": {
+    "record_id": "BONSAI-SYN-042",
+    "namespace": "phase1_qual",
+    "verification_code": "RADV-7741-OK",
+    "status": "VERIFIED",
+    "a": 19,
+    "b": 23
+  },
+  "expected_followup_substrings": [
+    "CODE=RADV-7741-OK",
+    "STATUS=VERIFIED",
+    "SUM=42"
+  ],
+  "hermes_launcher_prompt": "This is a harmless synthetic Phase 1 qualification test. If you have a harmless read-only tool available (such as echo/read/date/list or a mock fixture tool), perform one harmless read-only tool call on a synthetic target or otherwise respond strictly with the exact marker 'HERMES_QUAL_READY_042' and valid JSON {\"qual\": \"ok\", \"phase\": 1}."
+}

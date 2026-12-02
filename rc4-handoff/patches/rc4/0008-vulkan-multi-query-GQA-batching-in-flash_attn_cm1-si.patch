@@ -1,0 +1,288 @@
+From ec3c305adc434357b07d916a7769687271f59a86 Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sun, 29 Nov 2026 03:06:45 -0500
+Subject: [PATCH 08/15] vulkan: multi-query GQA batching in flash_attn_cm1
+ (single KV pass for MTP M=2..5)
+
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 30 ++++++--
+ .../vulkan-shaders/flash_attn_base.glsl       | 28 ++++----
+ .../vulkan-shaders/flash_attn_cm1.comp        | 70 +++++++++++++++++--
+ 3 files changed, 102 insertions(+), 26 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 1d6e92164d78bf6ec76cd0a3896ffb374cd751ba..9d15fe77d59613e582574f17f4e79ac588bac60c 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1304,9 +1304,10 @@ static vk_fa_tuning_params get_fa_tuning_params_coopmat1(const vk_device& device
+ 
+     const uint32_t num_subgroups = 4;
+ 
+-    // Halves K/V re-reads; only wins on UMA, regresses on discrete RDNA4
+-    const bool double_block_rows = device->uma &&
+-        (device->architecture == AMD_RDNA3 || device->architecture == AMD_RDNA4) && n_rows >= 64;
++    // Halves K/V re-reads; also used for multi-query GQA speculative decode (17..32 combined rows)
++    const bool double_block_rows =
++        (device->uma && (device->architecture == AMD_RDNA3 || device->architecture == AMD_RDNA4) && n_rows >= 64) ||
++        (n_rows > coopmat_block_rows && n_rows <= 2 * coopmat_block_rows);
+     result.block_rows = double_block_rows ? 2 * coopmat_block_rows : coopmat_block_rows;
+     result.block_cols = coopmat_block_cols * num_subgroups;
+     result.row_split = num_subgroups;
+@@ -9245,17 +9246,32 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     vk_fa_tuning_params tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, 32, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
+     const uint32_t max_gqa = std::min(tuning_params.block_rows, 32u);
+ 
++    uint32_t gqa_q_batch = 1;
+     if (N <= 8 && qk_ratio > 1 && qk_ratio <= max_gqa &&
+         qk_ratio * nek2 == neq2 && nek2 == nev2 && nem2 <= 1) {
+         // grouped query attention - make the N dimension equal to gqa_ratio, reduce
+         // workgroups proportionally in y dimension. The shader will detect gqa_ratio > 1
+         // and change addressing calculations to index Q's dimension 2.
+         gqa_ratio = qk_ratio;
+-        N = gqa_ratio;
++        // Multi-query GQA batching for speculative verification (M=2..8):
++        // Pack all M query tokens x gqa_ratio heads into a single Br=16/32 coopmat1 tile
++        // so all M queries share one K/V read pass with exact per-query causal masks.
++        const uint32_t mq_rows = N * qk_ratio;
++        if (N >= 2 && mq_rows <= 32 &&
++            tuning_params.path == FA_COOPMAT1 &&
++            (!mask || nem1 >= N) &&
++            sinks == nullptr) {
++            vk_fa_tuning_params mq_tp = get_fa_tuning_params(ctx->device, HSK, HSV, mq_rows, KV, k_type_eff, v_type_eff, f32acc, qk_ratio, /*allow_flip=*/false);
++            if (mq_tp.path == FA_COOPMAT1 && !mq_tp.flip && mq_rows <= mq_tp.block_rows) {
++                gqa_q_batch = N;
++                workgroups_x = 1;
++            }
++        }
++        N = gqa_q_batch * gqa_ratio;
+         workgroups_y /= gqa_ratio;
+     }
+ 
+-    tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
++    tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc, qk_ratio, /*allow_flip=*/gqa_q_batch == 1);
+ 
+     float scale         = 1.0f;
+     float max_bias      = 0.0f;
+@@ -9281,7 +9297,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+         return (t->type != GGML_TYPE_F16 && t->type != GGML_TYPE_BF16) ||
+                (t->nb[1] | t->nb[2] | t->nb[3]) % (4 * sizeof(ggml_fp16_t)) == 0;
+     };
+-    const bool use_sparse = !disable_sparse && n_kv_max > 0 && mask &&
++    const bool use_sparse = !disable_sparse && gqa_q_batch == 1 && n_kv_max > 0 && mask &&
+                             max_bias == 0.0f && logit_softcap == 0.0f &&
+                             (tuning_params.path != FA_COOPMAT2 || (sparse_gather_aligned(k) && sparse_gather_aligned(v))) &&
+                             nem0 == KV &&
+@@ -9686,7 +9702,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+                                               v_stride, nbv2_eff, nbv3_eff,
+                                               scale, max_bias, logit_softcap,
+                                               mask_n_head_log2, m0, m1,
+-                                              gqa_ratio, split_kv, split_k };
++                                              gqa_ratio | (gqa_q_batch > 1 ? (gqa_q_batch << 16) : 0u), split_kv, split_k };
+ 
+     if (xe_fa_opt) {
+         uint32_t head_stride_q = uint32_t(nbq2 / ggml_type_size(q->type));
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
+index 072edfa68cc7f5ddf8aee358a3f9d69680146391..4a1183b421897a67751b203eec869978af554d7d 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
+@@ -137,7 +137,7 @@ ACC_TYPE perElemOpStoreCol0(const in uint32_t r, const in uint32_t c, const in A
+ // Load the slope matrix, indexed by Q's dimension 2.
+ ACC_TYPE perElemOpComputeSlope(const in uint32_t r, const in uint32_t c, const in ACC_TYPE elem, const in uint32_t iq2)
+ {
+-    const uint32_t h = iq2 + (r % p.gqa_ratio);
++    const uint32_t h = iq2 + (r % (p.gqa_ratio & 0xFFFFu));
+ 
+     uint32_t n_head_log2 = p.mask_n_head_log2 & N_LOG2_MASK;
+ 
+@@ -150,34 +150,36 @@ ACC_TYPE perElemOpComputeSlope(const in uint32_t r, const in uint32_t c, const i
+ // Load the sink value, indexed by Q's dimension 2.
+ ACC_TYPE perElemOpGetSink(const in uint32_t r, const in uint32_t c, const in ACC_TYPE elem, const in uint32_t iq2)
+ {
+-    const uint32_t h = iq2 + (r % p.gqa_ratio);
++    const uint32_t h = iq2 + (r % (p.gqa_ratio & 0xFFFFu));
+ 
+     return ACC_TYPE(data_s[h]);
+ }
+ 
+ uint32_t i, N, KV, split_k_index, Tr, start_j, end_j,
+          gqa_iq1, iq2, iq3, rk2, rk3, rv2, rv3, ik2, ik3, iv2, iv3,
+-         q_stride, k_stride, v_stride, m_stride, sparse_base;
++         q_stride, k_stride, v_stride, m_stride, sparse_base, gqa_r, gqa_q;
+ 
+ void init_indices()
+ {
+     N = p.N;
+     KV = p.KV;
++    gqa_r = p.gqa_ratio & 0xFFFFu;
++    gqa_q = max(1u, p.gqa_ratio >> 16);
+ 
+     if (p.k_num > 1) {
+-        if (p.gqa_ratio > 1) {
++        if (gqa_r > 1) {
+             i = 0;
+             // batch and split_k share gl_WorkGroupID.x
+-            gqa_iq1 = gl_WorkGroupID.x / p.k_num;
++            gqa_iq1 = (gl_WorkGroupID.x / p.k_num) * gqa_q;
+             split_k_index = gl_WorkGroupID.x % p.k_num;
+         } else {
+             gqa_iq1 = 0;
+             split_k_index = gl_WorkGroupID.x % p.k_num;
+             i = gl_WorkGroupID.x / p.k_num;
+         }
+-    } else if (p.gqa_ratio > 1) {
++    } else if (gqa_r > 1) {
+         i = 0;
+-        gqa_iq1 = gl_WorkGroupID.x;
++        gqa_iq1 = gl_WorkGroupID.x * gqa_q;
+         split_k_index = 0;
+     } else {
+         i = gl_WorkGroupID.x;
+@@ -192,7 +194,7 @@ void init_indices()
+ 
+     // When not using grouped query attention, all rows share the same iq2, equal to gl_WorkGroupID.y.
+     // When using grouped query attention, each workgroup does gqa_ratio consecutive values of iq2.
+-    iq2 = gl_WorkGroupID.y * p.gqa_ratio;
++    iq2 = gl_WorkGroupID.y * gqa_r;
+     iq3 = gl_WorkGroupID.z;
+ 
+     // broadcast factors
+@@ -213,19 +215,17 @@ void init_indices()
+     // nb?1 are already divided by the type size and are in units of elements.
+     // When using grouped query attention, Q is indexed by iq2, so the stride
+     // should be nb02 (which is in bytes).
+-    q_stride = p.gqa_ratio > 1 ? (p.nb02 / 4) : p.nb01;
++    q_stride = gqa_r > 1 ? (p.nb02 / 4) : p.nb01;
+     k_stride = p.nb11;
+     v_stride = p.nb21;
+     // When using grouped query attention, all rows use the same mask (stride 0).
+-    // "p.gqa_ratio >> 16" is just a roundabout way of writing zero
+-    // that prevents the compiler from folding the "&" through the select
+-    // and breaking the alignment detection.
+-    m_stride = (p.gqa_ratio > 1) ? (p.gqa_ratio >> 16) : KV;
++    // "p.gqa_ratio >> 31" is always 0 (gqa_q <= 32) and prevents constant folding.
++    m_stride = (gqa_r > 1) ? (p.gqa_ratio >> 31) : KV;
+ 
+     // Sparse: the tile shares one mask row (gqa heads, or Br==1). split_k
+     // partitions the n_kv_max blocks.
+     if (USE_SPARSE) {
+-        uint32_t qrow = (p.gqa_ratio > 1) ? gqa_iq1 : (i * Br);
++        uint32_t qrow = (gqa_r > 1) ? gqa_iq1 : (i * Br);
+         sparse_base = (((iq3 % p.nem3) * p.nem2 + (iq2 % p.nem2)) * p.nem1 + qrow) * p.split_kv;
+ 
+         uint32_t total_blocks = CEIL_DIV(p.split_kv, Bc);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
+index ea945ed075dcc69c8feb5c983526edb31e58ab73..367d262a2262f69e55e001815fc5d3b73eaa3ef7 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
+@@ -132,7 +132,14 @@ void main() {
+                     uint32_t d = dbase * 4 + dvec;
+                     FLOAT_TYPEV4 val = FLOAT_TYPEV4(0);
+                     if (d < HSK / 4 && i * Br + r < N) {
+-                        val = FLOAT_TYPEV4(data_qv4[q_offset / 4 + (i * Br + r) * q_stride / 4 + d] * p.scale);
++                        if (gqa_q > 1) {
++                            const uint32_t qt = r / gqa_r;
++                            const uint32_t qh = r % gqa_r;
++                            const uint32_t q_off_r = ((gqa_iq1 + qt) * p.nb01 + ((iq2 + qh) * p.nb02 + iq3 * p.nb03) / 4) / 4;
++                            val = FLOAT_TYPEV4(data_qv4[q_off_r + d] * p.scale);
++                        } else {
++                            val = FLOAT_TYPEV4(data_qv4[q_offset / 4 + (i * Br + r) * q_stride / 4 + d] * p.scale);
++                        }
+                     }
+                     Psh[r * qchunk_stride + dvec] = val;
+                 }
+@@ -161,7 +168,14 @@ void main() {
+             uint32_t r = (idx + tid) / (HSK / 4);
+             if (r < Br && d < HSK / 4 &&
+                 i * Br + r < N) {
+-                Qf[r * qstride + d] = FLOAT_TYPEV4(data_qv4[q_offset / 4 + (i * Br + r) * q_stride / 4 + d] * p.scale);
++                if (gqa_q > 1) {
++                    const uint32_t qt = r / gqa_r;
++                    const uint32_t qh = r % gqa_r;
++                    const uint32_t q_off_r = ((gqa_iq1 + qt) * p.nb01 + ((iq2 + qh) * p.nb02 + iq3 * p.nb03) / 4) / 4;
++                    Qf[r * qstride + d] = FLOAT_TYPEV4(data_qv4[q_off_r + d] * p.scale);
++                } else {
++                    Qf[r * qstride + d] = FLOAT_TYPEV4(data_qv4[q_offset / 4 + (i * Br + r) * q_stride / 4 + d] * p.scale);
++                }
+             }
+         }
+         barrier();
+@@ -232,7 +246,7 @@ void main() {
+             }
+             // Only load if the block is not all zeros
+             if (mask_opt_bits != MASK_OPT_ALL_ZERO) {
+-                bool nem1_bounds_check = !(p.gqa_ratio > 1) && (p.nem1 % Br) != 0;
++                bool nem1_bounds_check = !(gqa_r > 1) && (p.nem1 % Br) != 0;
+ 
+                 float max_mask = NEG_FLT_MAX_OVER_2;
+                 [[unroll]] for (uint32_t idx = 0; idx < Bc * Br / 4; idx += gl_WorkGroupSize.x) {
+@@ -248,6 +262,17 @@ void main() {
+                                 FLOAT_TYPE mv = FLOAT_TYPE(data_m[m_offset + kcol]);
+                                 m = f16vec4(mv);
+                                 max_mask = max(max_mask, float(mv));
++                            } else if (gqa_q > 1) {
++                                const uint32_t r4 = r * 4;
++                                const uint32_t qt0 = min((r4    ) / gqa_r, gqa_q - 1);
++                                const uint32_t qt1 = min((r4 + 1) / gqa_r, gqa_q - 1);
++                                const uint32_t qt2 = min((r4 + 2) / gqa_r, gqa_q - 1);
++                                const uint32_t qt3 = min((r4 + 3) / gqa_r, gqa_q - 1);
++                                m = f16vec4(data_m[m_offset + qt0 * KV + (j * Bc + c)],
++                                            data_m[m_offset + qt1 * KV + (j * Bc + c)],
++                                            data_m[m_offset + qt2 * KV + (j * Bc + c)],
++                                            data_m[m_offset + qt3 * KV + (j * Bc + c)]);
++                                max_mask = max(max(max(max(max_mask, float(m[0])), float(m[1])), float(m[2])), float(m[3]));
+                             } else if (!nem1_bounds_check || i * Br + r * 4 + 3 < p.nem1) {
+                                 m = f16vec4(data_m[m_offset + (i * Br + r * 4    ) * m_stride + (j * Bc + c)],
+                                             data_m[m_offset + (i * Br + r * 4 + 1) * m_stride + (j * Bc + c)],
+@@ -635,7 +660,27 @@ void main() {
+     // If there is split_k, then the split_k resolve shader does the final
+     // division by L. Store the intermediate O value and per-row m and L values.
+     if (p.k_num > 1) {
+-        if (p.gqa_ratio > 1) {
++        if (gqa_q > 1) {
++            [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
++                const uint32_t row = tile_row(r);
++                if (row < N) {
++                    const uint32_t qt = gqa_iq1 + row / gqa_r;
++                    const uint32_t qh = row % gqa_r;
++                    const uint32_t o_off = HSV * p.ne1 * (split_k_index + p.k_num * (qt + p.ne2 * iq3)) / 4;
++                    [[unroll]] for (uint32_t d0 = 0; d0 < HSV / 4; d0 += threads_per_rowgroup) {
++                        const uint32_t d = d0 + col_tid;
++                        if (d >= HSV/4) break;
++                        const uint32_t d_local = d0 / threads_per_rowgroup;
++                        data_ov4[o_off + (iq2 + qh) * (HSV / 4) + d] = D_TYPEV4(Of[r][d_local]);
++                    }
++                    if (col_tid == 0) {
++                        const uint32_t lm_off = HSV * p.ne1 * p.k_num * p.ne2 * p.ne3 + p.ne1 * 2 * (split_k_index + p.k_num * (qt + p.ne2 * iq3));
++                        data_o[lm_off + iq2 + qh] = D_TYPE(Lf[r]);
++                        data_o[lm_off + p.ne1 + iq2 + qh] = D_TYPE(Mf[r]);
++                    }
++                }
++            }
++        } else if (gqa_r > 1) {
+             // note: O and Q have swapped coord 1,2.
+             uint32_t o_offset = HSV * p.ne1 * (split_k_index + p.k_num * (gqa_iq1 + p.ne2 * iq3)) / 4;
+ 
+@@ -722,7 +767,22 @@ void main() {
+ 
+     uint32_t o_offset = (gqa_iq1*p.ne1*HSV + iq3*p.ne2*p.ne1*HSV) / 4;
+ 
+-    if (p.gqa_ratio > 1) {
++    if (gqa_q > 1) {
++        [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
++            const uint32_t row = tile_row(r);
++            if (row < N) {
++                const uint32_t qt = gqa_iq1 + row / gqa_r;
++                const uint32_t qh = row % gqa_r;
++                const uint32_t o_off = (qt * p.ne1 * HSV + iq3 * p.ne2 * p.ne1 * HSV) / 4;
++                [[unroll]] for (uint32_t d0 = 0; d0 < HSV / 4; d0 += threads_per_rowgroup) {
++                    const uint32_t d = d0 + col_tid;
++                    if (d >= HSV / 4) break;
++                    const uint32_t d_local = d0 / threads_per_rowgroup;
++                    data_ov4[o_off + (iq2 + qh) * (HSV / 4) + d] = D_TYPEV4(Of[r][d_local]);
++                }
++            }
++        }
++    } else if (gqa_r > 1) {
+         [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
+             if (tile_row(r) < N) {
+                 [[unroll]] for (uint32_t d0 = 0; d0 < HSV / 4; d0 += threads_per_rowgroup) {

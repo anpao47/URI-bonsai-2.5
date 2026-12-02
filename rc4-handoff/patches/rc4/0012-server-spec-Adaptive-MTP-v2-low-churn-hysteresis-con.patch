@@ -1,0 +1,203 @@
+From 029d6adcbcc1f43969f8aa9553deb1f774371817 Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sun, 29 Nov 2026 08:03:30 -0500
+Subject: [PATCH 12/15] server+spec: Adaptive MTP v2 (low-churn hysteresis,
+ context-depth cap, CG<=5 2-slot single-pass concurrency)
+
+---
+ common/speculative.cpp          |   3 +-
+ tools/server/server-context.cpp | 139 +++++++++++++++++++++++++++++++-
+ 2 files changed, 139 insertions(+), 3 deletions(-)
+
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index db54aef53086e233256d48e18463d519776adb4b..838e6b9b8f420d49526293e7a7d450ea55b39141 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2355,7 +2355,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                     dp.result_q->emplace_back(cur_p->data, cur_p->data + cur_p->size);
+                 }
+ 
+-                if (params.n_max <= (int) result.size()) {
++                const int n_max_seq = dp.n_max > 0 ? std::min(params.n_max, dp.n_max) : params.n_max;
++                if (n_max_seq <= (int) result.size()) {
+                     drafting[seq_id] = false;
+                     n_drafting--;
+                     continue;
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index a9040260c4d82f4769c65d897c0666b68e1ce883..587bc0b11b94a0a986bec02dff2f102869f9db83 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -308,6 +308,12 @@ struct server_slot {
+     std::vector<int32_t> spec_i_batch;
+     common_prompt_checkpoint spec_ckpt;
+     bool spec_is_replay = false;
++    // Adaptive MTP v2 controller state (enabled via LLAMA_MTP_ADAPTIVE=1)
++    float spec_ema_acc     = 0.78f;
++    int   spec_d_cur       = 3;
++    int   spec_d_hold      = 0;
++    int   spec_consec_full = 0;
++    bool  spec_d_init      = false;
+     std::mt19937 spec_synth_rng;
+ 
+     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
+@@ -437,7 +443,12 @@ struct server_slot {
+     void reset() {
+         SLT_DBG(*this, "%s", "\n");
+ 
+-        spec_is_replay = false;
++        spec_is_replay   = false;
++        spec_ema_acc     = 0.78f;
++        spec_d_cur       = 3;
++        spec_d_hold      = 0;
++        spec_consec_full = 0;
++        spec_d_init      = false;
+ 
+         last_nl_pos    = 0;
+         generated      = {};
+@@ -612,6 +623,121 @@ struct server_slot {
+         return n_draft_max;
+     }
+ 
++    static bool adaptive_mtp_enabled() {
++        static const bool en = []() {
++            const char * e = std::getenv("LLAMA_MTP_ADAPTIVE");
++            return e != nullptr && e[0] != '\0' && e[0] != '0';
++        }();
++        return en;
++    }
++
++    static int adaptive_mtp_conc2_cap() {
++        static const int cap = []() {
++            const char * e = std::getenv("LLAMA_MTP_ADAPTIVE_CONC_CAP");
++            if (e != nullptr && e[0] != '\0') {
++                return std::max(0, std::atoi(e));
++            }
++            // Hardware-grounded RDNA4 CG<=5 rule: 2 slots x (1+1) = M=4 stays single-pass!
++            return 1;
++        }();
++        return cap;
++    }
++
++    bool has_structured_grammar() const {
++        if (!task) return false;
++        return !task->params.sampling.grammar.empty() || !task->params.sampling.grammar_triggers.empty();
++    }
++
++    int get_adaptive_n_draft_max(int n_active_gen) {
++        int base = get_n_draft_max();
++        if (base <= 0 || !adaptive_mtp_enabled()) {
++            return base;
++        }
++        const size_t n_past = prompt.tokens.size();
++        const bool gram = has_structured_grammar();
++        if (!spec_d_init) {
++            spec_d_init      = true;
++            spec_d_hold      = 0;
++            spec_consec_full = 0;
++            if (gram) {
++                spec_d_cur   = 4;
++                spec_ema_acc = 0.92f;
++            } else if (task && task->params.sampling.temp >= 0.5f) {
++                spec_d_cur   = 2;
++                spec_ema_acc = 0.55f;
++            } else if (n_past >= 48000) {
++                spec_d_cur   = 3;
++                spec_ema_acc = 0.65f;
++            } else {
++                spec_d_cur   = 3;
++                spec_ema_acc = 0.78f;
++            }
++        }
++        int d = spec_d_cur;
++        // Context-depth cap: beyond 16K without explicit grammar, d4 loses ~10% vs d3 on RDNA4
++        if (n_past >= 16384 && !gram && d > 3) {
++            d = 3;
++        }
++        // Hardware-aware concurrency rule:
++        // - 2 active slots: cap at d=1 (M_total = 4 <= CG=5 single-pass PTQ1_0 weight read!)
++        // - 3+ active slots: cap at d=3 (M_total = 12..16 tiled GEMM sweet spot!)
++        if (n_active_gen == 2) {
++            d = std::min(d, adaptive_mtp_conc2_cap());
++        } else if (n_active_gen >= 3) {
++            d = std::min(d, 3);
++        }
++        return std::min(base, d);
++    }
++
++    void update_adaptive_mtp(size_t n_accepted, size_t n_draft, int n_active_gen) {
++        if (!adaptive_mtp_enabled() || n_draft == 0) {
++            return;
++        }
++        // Only adapt single-slot state when not concurrency-throttled so 2-slot cap doesn't bias EMA
++        if (n_active_gen >= 2) {
++            return;
++        }
++        const float step_acc = (float) n_accepted / (float) n_draft;
++        spec_ema_acc = 0.75f * spec_ema_acc + 0.25f * step_acc;
++        spec_d_hold += 1;
++        if (n_accepted == n_draft) {
++            spec_consec_full += 1;
++        } else {
++            spec_consec_full = 0;
++        }
++
++        const bool gram = has_structured_grammar();
++        const size_t n_past = prompt.tokens.size();
++        const bool allow_d4 = gram || (n_past < 16384);
++
++        // Fast promote 3->4 only on clear structured/high-predictability runs (4 straight 3/3 accepts)
++        const bool fast_promote = (spec_d_cur == 3 && allow_d4 && spec_consec_full >= 4 && spec_ema_acc >= 0.93f);
++        // Fast demote 3->2 at very long context if acceptance is clearly low
++        const bool fast_long_demote = (spec_d_cur == 3 && n_past >= 24576 && spec_d_hold >= 5 && spec_ema_acc < 0.52f);
++        if (spec_d_hold < 10 && !fast_promote && !fast_long_demote) {
++            return;
++        }
++
++        int next_d = spec_d_cur;
++        if (spec_d_cur == 4) {
++            if (spec_ema_acc < (gram ? 0.72f : 0.78f)) next_d = 3;
++        } else if (spec_d_cur == 3) {
++            if (allow_d4 && spec_ema_acc >= (gram ? 0.88f : 0.93f)) next_d = 4;
++            else if (spec_ema_acc < 0.52f) next_d = 2;
++        } else if (spec_d_cur == 2) {
++            if (spec_ema_acc >= 0.74f) next_d = 3;
++            else if (spec_ema_acc < 0.20f) next_d = 1;
++        } else if (spec_d_cur <= 1) {
++            if (spec_ema_acc >= 0.42f) next_d = 2;
++        }
++        if (next_d != spec_d_cur) {
++            SLT_DBG(*this, "adaptive MTP v2: d %d -> %d (ema=%.3f, gram=%d, n_past=%zu)\n", spec_d_cur, next_d, spec_ema_acc, (int) gram, n_past);
++            spec_d_cur       = next_d;
++            spec_d_hold      = 0;
++            spec_consec_full = 0;
++        }
++    }
++
+     // add sampled token of this slot to the batch, optionally add the speculative draft tokens if any
+     void handle_last_sampled_token(server_batch & batch) {
+         bool add_ok = true;
+@@ -3842,7 +3968,11 @@ private:
+                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+ 
+-                const int n_draft_max = slot.get_n_draft_max();
++                int n_active_gen = 0;
++                for (const auto & s_chk : slots) {
++                    if (s_chk.state == SLOT_STATE_GENERATING) n_active_gen++;
++                }
++                const int n_draft_max = slot.get_adaptive_n_draft_max(n_active_gen);
+ 
+                 if (n_draft_max > 0) {
+                     GGML_ASSERT(slot.can_speculate());
+@@ -4985,6 +5115,11 @@ private:
+             // update how many tokens out of those tested were accepted
+             slot.stats.n_draft_accepted += n_accepted;
+             slot.stats.n_draft_verif_steps += 1;
++            int n_active_gen_upd = 0;
++            for (const auto & s_chk : slots) {
++                if (s_chk.state == SLOT_STATE_GENERATING) n_active_gen_upd++;
++            }
++            slot.update_adaptive_mtp(n_accepted, n_draft, n_active_gen_upd);
+ 
+             auto & n_accepted_per_pos = slot.n_accepted_per_pos;
+             if (n_accepted_per_pos.empty()) {

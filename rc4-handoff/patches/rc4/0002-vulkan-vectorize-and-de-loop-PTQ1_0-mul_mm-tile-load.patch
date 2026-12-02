@@ -1,0 +1,105 @@
+From 5a55de16f5f65a0ab017e14fc1d5a4ed6d52f605 Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sat, 28 Nov 2026 16:40:54 -0500
+Subject: [PATCH 02/15] vulkan: vectorize and de-loop PTQ1_0 mul_mm tile loader
+ with block_ptq1_0_packed32
+
+---
+ .../vulkan-shaders/mul_mm_funcs.glsl          | 59 +++++++++++++++----
+ .../src/ggml-vulkan/vulkan-shaders/types.glsl |  8 +++
+ 2 files changed, 56 insertions(+), 11 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+index 58c95568c3d57d9749af8197a5e9034088d73ed1..82bd81b8956cf9677680f1f0743dc0b9ab7f752c 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+@@ -72,17 +72,54 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+ #elif defined(DATA_A_PTQ1_0)
+     const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
+ 
+-    const uint ib  = idx / 16;
+-    const uint grp = idx & 0xfu;      // which 8-element group inside the block
+-    const uint e0  = grp * 8u;
+-
+-    const float d = float(data_a[ib].d);
+-
+-    const uint k_pair = row * LOAD_VEC_A / 2;
+-    [[unroll]] for (uint l = 0; l < 4; ++l) {
+-        store_a(col, k_pair + l, FLOAT_TYPEV2(
+-            ptq1_0_trit(ib, 0u, e0 + 2u*l)      * d,
+-            ptq1_0_trit(ib, 0u, e0 + 2u*l + 1u) * d));
++    const uint ib  = idx >> 4u;
++    const uint grp = idx & 0xfu;      // which 8-element group inside the 128-element block
++
++    const FLOAT_TYPE d = FLOAT_TYPE(data_a_packed32[ib].d);
++    const FLOAT_TYPEV2 dv = FLOAT_TYPEV2(d);
++    const uint k_pair = row * (LOAD_VEC_A / 2);
++
++    if (grp < 15u) {
++        const uint pow3_tbl[5] = uint[5](1u, 3u, 9u, 27u, 81u);
++        const bool lo = grp < 10u;
++        const uint n = lo ? (grp >> 1u) : (grp - 10u);
++        const uint qoff = lo ? ((grp & 1u) << 1u) : 4u;
++        const uint p_val = pow3_tbl[n];
++
++        const uint w0 = data_a_packed32[ib].qs[qoff];
++        const uint w1 = data_a_packed32[ib].qs[qoff + 1u];
++
++        const uint q0 = ((((w0         & 0xFFu) * p_val) & 0xFFu) * 3u) >> 8u;
++        const uint q1 = (((((w0 >>  8) & 0xFFu) * p_val) & 0xFFu) * 3u) >> 8u;
++        const uint q2 = (((((w0 >> 16) & 0xFFu) * p_val) & 0xFFu) * 3u) >> 8u;
++        const uint q3 = ((((w0 >> 24)           * p_val) & 0xFFu) * 3u) >> 8u;
++        const uint q4 = ((((w1         & 0xFFu) * p_val) & 0xFFu) * 3u) >> 8u;
++        const uint q5 = (((((w1 >>  8) & 0xFFu) * p_val) & 0xFFu) * 3u) >> 8u;
++        const uint q6 = (((((w1 >> 16) & 0xFFu) * p_val) & 0xFFu) * 3u) >> 8u;
++        const uint q7 = ((((w1 >> 24)           * p_val) & 0xFFu) * 3u) >> 8u;
++
++        store_a(col, k_pair + 0u, FLOAT_TYPEV2(q0, q1) * dv - dv);
++        store_a(col, k_pair + 1u, FLOAT_TYPEV2(q2, q3) * dv - dv);
++        store_a(col, k_pair + 2u, FLOAT_TYPEV2(q4, q5) * dv - dv);
++        store_a(col, k_pair + 3u, FLOAT_TYPEV2(q6, q7) * dv - dv);
++    } else {
++        const uint qh = uint(data_a_packed32[ib].qh);
++        const uint b0 = qh & 0xFFu;
++        const uint b1 = qh >> 8u;
++
++        const uint q0 = (b0 * 3u) >> 8u;
++        const uint q1 = (b1 * 3u) >> 8u;
++        const uint q2 = (((b0 * 3u) & 0xFFu) * 3u) >> 8u;
++        const uint q3 = (((b1 * 3u) & 0xFFu) * 3u) >> 8u;
++        const uint q4 = (((b0 * 9u) & 0xFFu) * 3u) >> 8u;
++        const uint q5 = (((b1 * 9u) & 0xFFu) * 3u) >> 8u;
++        const uint q6 = (((b0 * 27u) & 0xFFu) * 3u) >> 8u;
++        const uint q7 = (((b1 * 27u) & 0xFFu) * 3u) >> 8u;
++
++        store_a(col, k_pair + 0u, FLOAT_TYPEV2(q0, q1) * dv - dv);
++        store_a(col, k_pair + 1u, FLOAT_TYPEV2(q2, q3) * dv - dv);
++        store_a(col, k_pair + 2u, FLOAT_TYPEV2(q4, q5) * dv - dv);
++        store_a(col, k_pair + 3u, FLOAT_TYPEV2(q6, q7) * dv - dv);
+     }
+ #elif defined(DATA_A_PQ2_0)
+     const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/types.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/types.glsl
+index 7bd048cdc10698109f99c8bf670f73d51a658dba..d3ae76bc918ecd1235ed9c17064e760c20f7295f 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/types.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/types.glsl
+@@ -226,11 +226,19 @@ struct block_ptq1_0
+     float16_t d;
+ };
+ 
++struct block_ptq1_0_packed32
++{
++    uint32_t qs[6];
++    uint16_t qh;
++    float16_t d;
++};
++
+ #if defined(DATA_A_PTQ1_0)
+ #define QUANT_K QUANT_K_PTQ1_0
+ #define QUANT_R QUANT_R_PTQ1_0
+ #define QUANT_AUXF 1
+ #define A_TYPE block_ptq1_0
++#define A_TYPE_PACKED32 block_ptq1_0_packed32
+ #endif
+ 
+ // PQ2_0: Prism Q2_0 at group 128 (same 2-bit codec, one fp16 scale per 128).

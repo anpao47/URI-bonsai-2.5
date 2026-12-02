@@ -1,0 +1,26 @@
+From d4473f1ecb9ad04a3caf401dbd4c15bc69686228 Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sun, 29 Nov 2026 10:05:37 -0500
+Subject: [PATCH] vulkan: RC3 fix-only reference (16ac4a9f9 + PTQ1_0 col>=BM
+ shmem OOB fix)
+
+---
+ ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+index 59b021373afc033072766d250a30bf008a196304..df3c387e55d28868a271b9ee7e0854b47a9ecd03 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+@@ -73,6 +73,11 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+     // LOAD_VEC_A == 16: 8 groups of 16 elements per 128-element PTQ1_0 block.
+     // Eliminates the outer A_LOADS loop on BK=32 tiles (loadstride_a == BM), halves scale loads,
+     // shares pow3[n] across qs[0..3] for gp=0..4, and reuses qs[4..5] via *3 chaining for gp=5..6.
++    // Guard col < BM: on RDNA4 narrow_n_cm1 (BM=32, BN=32, BK=32, BLOCK_SIZE=128),
++    // loadc_a spans 0..63; without this guard threads 64..127 overwrite buf_b in shared memory!
++    if (col >= BM) {
++        return;
++    }
+     const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
+ 
+     const uint ib = idx >> 3u;

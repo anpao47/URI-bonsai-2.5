@@ -1,0 +1,59 @@
+{
+  "fixture_id": "hindsight_structured_tool_qual_v2",
+  "description": "Frozen v2 synthetic Hermes/Hindsight-style structured tool call and strict JSON synthesis follow-up (zero production data or side effects).",
+  "system_prompt": "You are a strict structured-output assistant with read-only synthetic memory tools. You MUST call the hindsight_query_synthetic tool first rather than guessing. After receiving the tool result, respond ONLY with valid JSON containing keys 'record_id', 'recall_key', 'score_sum', and 'verified' (boolean), with no markdown fences.",
+  "user_prompt": "Retrieve synthetic Hindsight memory 'HS-MEM-771' from bank 'uri_phase3_heldout' with max_items=3, then return the strict JSON summary where score_sum = weight_a + weight_b.",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "hindsight_query_synthetic",
+        "description": "Read-only synthetic Hindsight memory lookup for held-out Phase 3+ qualification.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "memory_id": {
+              "type": "string",
+              "description": "Synthetic memory identifier"
+            },
+            "bank": {
+              "type": "string",
+              "enum": ["uri_phase3_heldout", "uri_phase4_heldout"],
+              "description": "Synthetic memory bank"
+            },
+            "max_items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            }
+          },
+          "required": ["memory_id", "bank", "max_items"],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "expected_tool_call": {
+    "name": "hindsight_query_synthetic",
+    "required_args": {
+      "memory_id": "HS-MEM-771",
+      "bank": "uri_phase3_heldout",
+      "max_items": 3
+    }
+  },
+  "synthetic_tool_result": {
+    "memory_id": "HS-MEM-771",
+    "bank": "uri_phase3_heldout",
+    "recall_key": "GFX1200-TERNARY-9060",
+    "weight_a": 27,
+    "weight_b": 38,
+    "verified": true
+  },
+  "expected_followup_substrings": [
+    "HS-MEM-771",
+    "GFX1200-TERNARY-9060",
+    "65",
+    "true"
+  ],
+  "hermes_launcher_prompt": "This is a frozen v2 synthetic Hermes/Hindsight structured-output check. Do not modify any files. Reply ONLY with valid JSON: {\"marker\": \"HERMES_V2_QUAL_OK\", \"phase\": 3, \"structured\": true}."
+}

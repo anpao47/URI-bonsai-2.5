@@ -1,0 +1,13 @@
+{
+  "spec_id": "synthetic_needle_heldout_64k_v2",
+  "description": "Frozen v2 held-out 20-case multi-depth needle recall suite (up to 61,440 prompt tokens with 4,096 decode headroom inside 65,536, unclipped max_tokens=512).",
+  "allocated_context_tokens": 65536,
+  "reserved_headroom_tokens": 4096,
+  "max_prompt_tokens": 61440,
+  "depths_tokens": [2048, 8192, 16384, 32768, 61440],
+  "needle_positions": [0.10, 0.35, 0.65, 0.90],
+  "filler_sentence": "Held-out synthetic telemetry frame: thermal envelope nominal, queue depth balanced, shader cache checksum validated, isolated loopback channel idle.",
+  "needle_template": "HELD-OUT VERIFICATION RECORD: The exact audit key for checkpoint {batch_id} is {secret_code}.",
+  "question_template": "Based solely on the synthetic telemetry frames above, what is the exact audit key for checkpoint {batch_id}? Reply with only the key string.",
+  "statistical_caveat": "A 20-case held-out recall suite is a stronger screening gate than 15 cases, NOT proof of sub-percentage-point noninferiority. Always report exact pass count and Wilson 95% confidence interval."
+}

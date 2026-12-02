@@ -1,0 +1,168 @@
+From 996538e354d1e6efe0c2eb2d926c413353c28944 Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sat, 28 Nov 2026 17:03:30 -0500
+Subject: [PATCH 04/15] vulkan: PTQ1_0 mul_mm v5 (LOAD_VEC_A=16 + shared pow3 +
+ qs[4..5] *3 chaining)
+
+---
+ .../vulkan-shaders/mul_mm_funcs.glsl          | 111 +++++++++++++-----
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |   5 +-
+ 2 files changed, 86 insertions(+), 30 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+index a3af6f9ec657ec5995423c49a0d4a17f450632dc..59b021373afc033072766d250a30bf008a196304 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl
+@@ -70,54 +70,107 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
+         store_a(col, row, FLOAT_TYPEV2(0.0f));
+     }
+ #elif defined(DATA_A_PTQ1_0)
+-    // LOAD_VEC_A == 8: 16 groups of 8 elements per 128-element PTQ1_0 block.
+-    // Amortizes block metadata + scale load across 8 weights; SWAR decodes 2 trits per u32 mul.
++    // LOAD_VEC_A == 16: 8 groups of 16 elements per 128-element PTQ1_0 block.
++    // Eliminates the outer A_LOADS loop on BK=32 tiles (loadstride_a == BM), halves scale loads,
++    // shares pow3[n] across qs[0..3] for gp=0..4, and reuses qs[4..5] via *3 chaining for gp=5..6.
+     const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
+ 
+-    const uint ib  = idx >> 4u;
+-    const uint grp = idx & 0xfu;
++    const uint ib = idx >> 3u;
++    const uint gp = idx & 7u;
+ 
+     const FLOAT_TYPE d = FLOAT_TYPE(data_a_packed32[ib].d);
+     const FLOAT_TYPEV2 dv  = FLOAT_TYPEV2(d);
+     const FLOAT_TYPEV2 mdv = -dv;
+     const uint k_pair = row * (LOAD_VEC_A / 2);
+ 
+-    if (grp < 15u) {
+-        const bool lo = grp < 10u;
+-        const uint n = lo ? (grp >> 1u) : (grp - 10u);
+-        const uint qoff = lo ? ((grp & 1u) << 1u) : 4u;
+-        // Bit-packed pow3[1..4] = {3, 9, 27, 81} = {0x03, 0x09, 0x1B, 0x51}; pow3[0] = 1
+-        const uint p_val = (n == 0u) ? 1u : ((0x511B0903u >> ((n - 1u) << 3u)) & 0xFFu);
++    if (gp < 5u) {
++        const uint p_val = (gp == 0u) ? 1u : ((0x511B0903u >> ((gp - 1u) << 3u)) & 0xFFu);
+ 
+-        const uint w0 = data_a_packed32[ib].qs[qoff];
+-        const uint w1 = data_a_packed32[ib].qs[qoff + 1u];
++        const uint w0 = data_a_packed32[ib].qs[0];
++        const uint w1 = data_a_packed32[ib].qs[1];
++        const uint w2 = data_a_packed32[ib].qs[2];
++        const uint w3 = data_a_packed32[ib].qs[3];
+ 
+-        const uint p02 = w0 & 0x00FF00FFu;
+-        const uint p13 = (w0 >> 8u) & 0x00FF00FFu;
+-        const uint p46 = w1 & 0x00FF00FFu;
+-        const uint p57 = (w1 >> 8u) & 0x00FF00FFu;
++        const uint r02 = (((w0 & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
++        const uint r13 = ((((w0 >> 8u) & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
++        const uint r46 = (((w1 & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
++        const uint r57 = ((((w1 >> 8u) & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
+ 
+-        const uint r02 = ((p02 * p_val) & 0x00FF00FFu) * 3u;
+-        const uint r13 = ((p13 * p_val) & 0x00FF00FFu) * 3u;
+-        const uint r46 = ((p46 * p_val) & 0x00FF00FFu) * 3u;
+-        const uint r57 = ((p57 * p_val) & 0x00FF00FFu) * 3u;
++        store_a(col, k_pair + 0u, fma(FLOAT_TYPEV2((r02 >> 8u) & 3u, (r13 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 1u, fma(FLOAT_TYPEV2(r02 >> 24u,        r13 >> 24u),       dv, mdv));
++        store_a(col, k_pair + 2u, fma(FLOAT_TYPEV2((r46 >> 8u) & 3u, (r57 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 3u, fma(FLOAT_TYPEV2(r46 >> 24u,        r57 >> 24u),       dv, mdv));
++
++        const uint s02 = (((w2 & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
++        const uint s13 = ((((w2 >> 8u) & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
++        const uint s46 = (((w3 & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
++        const uint s57 = ((((w3 >> 8u) & 0x00FF00FFu) * p_val) & 0x00FF00FFu) * 3u;
++
++        store_a(col, k_pair + 4u, fma(FLOAT_TYPEV2((s02 >> 8u) & 3u, (s13 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 5u, fma(FLOAT_TYPEV2(s02 >> 24u,        s13 >> 24u),       dv, mdv));
++        store_a(col, k_pair + 6u, fma(FLOAT_TYPEV2((s46 >> 8u) & 3u, (s57 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 7u, fma(FLOAT_TYPEV2(s46 >> 24u,        s57 >> 24u),       dv, mdv));
++    } else if (gp < 7u) {
++        // gp == 5: grp 10 (n=0) & grp 11 (n=1); gp == 6: grp 12 (n=2) & grp 13 (n=3) from qs[4..5]
++        const uint w0 = data_a_packed32[ib].qs[4];
++        const uint w1 = data_a_packed32[ib].qs[5];
++
++        uint a02 = w0 & 0x00FF00FFu;
++        uint a13 = (w0 >> 8u) & 0x00FF00FFu;
++        uint a46 = w1 & 0x00FF00FFu;
++        uint a57 = (w1 >> 8u) & 0x00FF00FFu;
++        if (gp == 6u) {
++            a02 = (a02 * 9u) & 0x00FF00FFu;
++            a13 = (a13 * 9u) & 0x00FF00FFu;
++            a46 = (a46 * 9u) & 0x00FF00FFu;
++            a57 = (a57 * 9u) & 0x00FF00FFu;
++        }
++
++        const uint r02 = a02 * 3u;
++        const uint r13 = a13 * 3u;
++        const uint r46 = a46 * 3u;
++        const uint r57 = a57 * 3u;
+ 
+         store_a(col, k_pair + 0u, fma(FLOAT_TYPEV2((r02 >> 8u) & 3u, (r13 >> 8u) & 3u), dv, mdv));
+         store_a(col, k_pair + 1u, fma(FLOAT_TYPEV2(r02 >> 24u,        r13 >> 24u),       dv, mdv));
+         store_a(col, k_pair + 2u, fma(FLOAT_TYPEV2((r46 >> 8u) & 3u, (r57 >> 8u) & 3u), dv, mdv));
+         store_a(col, k_pair + 3u, fma(FLOAT_TYPEV2(r46 >> 24u,        r57 >> 24u),       dv, mdv));
++
++        const uint s02 = (r02 & 0x00FF00FFu) * 3u;
++        const uint s13 = (r13 & 0x00FF00FFu) * 3u;
++        const uint s46 = (r46 & 0x00FF00FFu) * 3u;
++        const uint s57 = (r57 & 0x00FF00FFu) * 3u;
++
++        store_a(col, k_pair + 4u, fma(FLOAT_TYPEV2((s02 >> 8u) & 3u, (s13 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 5u, fma(FLOAT_TYPEV2(s02 >> 24u,        s13 >> 24u),       dv, mdv));
++        store_a(col, k_pair + 6u, fma(FLOAT_TYPEV2((s46 >> 8u) & 3u, (s57 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 7u, fma(FLOAT_TYPEV2(s46 >> 24u,        s57 >> 24u),       dv, mdv));
+     } else {
++        // gp == 7: grp 14 (n=4, pow3=81 from qs[4..5]) + grp 15 (qh)
++        const uint w0 = data_a_packed32[ib].qs[4];
++        const uint w1 = data_a_packed32[ib].qs[5];
++
++        const uint r02 = (((w0 & 0x00FF00FFu) * 81u) & 0x00FF00FFu) * 3u;
++        const uint r13 = ((((w0 >> 8u) & 0x00FF00FFu) * 81u) & 0x00FF00FFu) * 3u;
++        const uint r46 = (((w1 & 0x00FF00FFu) * 81u) & 0x00FF00FFu) * 3u;
++        const uint r57 = ((((w1 >> 8u) & 0x00FF00FFu) * 81u) & 0x00FF00FFu) * 3u;
++
++        store_a(col, k_pair + 0u, fma(FLOAT_TYPEV2((r02 >> 8u) & 3u, (r13 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 1u, fma(FLOAT_TYPEV2(r02 >> 24u,        r13 >> 24u),       dv, mdv));
++        store_a(col, k_pair + 2u, fma(FLOAT_TYPEV2((r46 >> 8u) & 3u, (r57 >> 8u) & 3u), dv, mdv));
++        store_a(col, k_pair + 3u, fma(FLOAT_TYPEV2(r46 >> 24u,        r57 >> 24u),       dv, mdv));
++
+         const uint qh = uint(data_a_packed32[ib].qh);
+         const uint p0 = (qh & 0xFFu) | ((qh & 0xFF00u) << 8u);
+-        const uint r0 = p0 * 3u;
+-        const uint r1 = (r0 & 0x00FF00FFu) * 3u;
+-        const uint r2 = (r1 & 0x00FF00FFu) * 3u;
+-        const uint r3 = (r2 & 0x00FF00FFu) * 3u;
+-
+-        store_a(col, k_pair + 0u, fma(FLOAT_TYPEV2((r0 >> 8u) & 3u, r0 >> 24u), dv, mdv));
+-        store_a(col, k_pair + 1u, fma(FLOAT_TYPEV2((r1 >> 8u) & 3u, r1 >> 24u), dv, mdv));
+-        store_a(col, k_pair + 2u, fma(FLOAT_TYPEV2((r2 >> 8u) & 3u, r2 >> 24u), dv, mdv));
+-        store_a(col, k_pair + 3u, fma(FLOAT_TYPEV2((r3 >> 8u) & 3u, r3 >> 24u), dv, mdv));
++        const uint h0 = p0 * 3u;
++        const uint h1 = (h0 & 0x00FF00FFu) * 3u;
++        const uint h2 = (h1 & 0x00FF00FFu) * 3u;
++        const uint h3 = (h2 & 0x00FF00FFu) * 3u;
++
++        store_a(col, k_pair + 4u, fma(FLOAT_TYPEV2((h0 >> 8u) & 3u, h0 >> 24u), dv, mdv));
++        store_a(col, k_pair + 5u, fma(FLOAT_TYPEV2((h1 >> 8u) & 3u, h1 >> 24u), dv, mdv));
++        store_a(col, k_pair + 6u, fma(FLOAT_TYPEV2((h2 >> 8u) & 3u, h2 >> 24u), dv, mdv));
++        store_a(col, k_pair + 7u, fma(FLOAT_TYPEV2((h3 >> 8u) & 3u, h3 >> 24u), dv, mdv));
+     }
+ #elif defined(DATA_A_PQ2_0)
+     const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 52a555a15a46616f712018254376bea7ca21e9cb..e72def47ec5a3e8faafb101978e49548ec62ca1e 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -260,7 +260,10 @@ bool is_prism_quant(const std::string& type_name) {
+ }
+ 
+ std::string lut_load_vec_a(const std::string& type_name) {
+-    if (type_name == "iq1_s" || type_name == "iq1_m" || type_name == "iq2_xxs" || type_name == "iq2_xs" || type_name == "iq2_s" || type_name == "iq4_xs" || type_name == "ptq1_0") {
++    if (type_name == "ptq1_0") {
++        return "16";
++    }
++    if (type_name == "iq1_s" || type_name == "iq1_m" || type_name == "iq2_xxs" || type_name == "iq2_xs" || type_name == "iq2_s" || type_name == "iq4_xs") {
+         return "8";
+     }
+     return "4";

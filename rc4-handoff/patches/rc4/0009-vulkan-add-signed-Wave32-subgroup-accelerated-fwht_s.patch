@@ -1,0 +1,77 @@
+From b8c3c04f0a8478b171ea996229afb7c6b64d84f6 Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sun, 29 Nov 2026 03:10:08 -0500
+Subject: [PATCH 09/15] vulkan: add signed + Wave32 subgroup-accelerated
+ fwht_shmem for n=1024 Hadamard blocks
+
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp                |  9 ++++++++-
+ ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp       | 13 ++++++++++++-
+ .../vulkan-shaders/vulkan-shaders-gen.cpp           |  3 +++
+ 3 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 9d15fe77d59613e582574f17f4e79ac588bac60c..6518600ff6c6d3dc3e4cd540349ccc3684c83543 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4085,7 +4085,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 const uint32_t rows       = wide ? 1u : fwht_rows;
+                 if ((uint64_t)rows * n * sizeof(float) <= device->properties.limits.maxComputeSharedMemorySize &&
+                     block_size * rows <= device->properties.limits.maxComputeWorkGroupInvocations) {
+-                    ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_shmem_f32", fwht_shmem_f32_len, fwht_shmem_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
++                    const bool shmem_sg = use_subgroup && sg > 1 && (block_size % sg == 0);
++                    if (shmem_sg) {
++                        ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_shmem_sg_f32", fwht_shmem_sg_f32_len, fwht_shmem_sg_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1, true, true, device->subgroup_size);
++                        ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_f32[idx], "fwht_shmem_sg_signed_f32", fwht_shmem_sg_signed_f32_len, fwht_shmem_sg_signed_f32_data, "main", 3, sizeof(vk_op_fwht_signed_push_constants), {1, 1, 1}, { block_size, n, rows }, 1, true, true, device->subgroup_size);
++                    } else {
++                        ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_shmem_f32", fwht_shmem_f32_len, fwht_shmem_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
++                        ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_f32[idx], "fwht_shmem_signed_f32", fwht_shmem_signed_f32_len, fwht_shmem_signed_f32_data, "main", 3, sizeof(vk_op_fwht_signed_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
++                    }
+                     ggml_vk_create_pipeline(device, device->pipeline_fwht_f16[idx], "fwht_shmem_f16", fwht_shmem_f16_len, fwht_shmem_f16_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
+                     device->fwht_rows_per_wg[idx] = rows;
+                 }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp b/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
+index 340a233f8cc9dd50525014324d92b3a254fdeed2..fed883cc45b9c3aed5f529640750a6024ad629c1 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
+@@ -4,7 +4,7 @@
+ #ifdef FWHT_F16
+ #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+ #endif
+-#ifndef FWHT_SHMEM
++#if !defined(FWHT_SHMEM) || defined(FWHT_SHMEM_SUBGROUP)
+ #extension GL_KHR_shader_subgroup_basic : enable
+ #extension GL_KHR_shader_subgroup_shuffle : enable
+ #endif
+@@ -76,6 +76,17 @@ void main() {
+ #ifdef FWHT_SHMEM
+         [[unroll]]
+         for (uint h = 1; h < BLOCK_SIZE; h <<= 1) {
++#ifdef FWHT_SHMEM_SUBGROUP
++            if (h < gl_SubgroupSize) {
++                [[unroll]]
++                for (uint j = 0; j < EL_W; ++j) {
++                    const float val = reg[j];
++                    const float val2 = subgroupShuffleXor(val, h);
++                    reg[j] = (tid & h) == 0 ? val + val2 : val2 - val;
++                }
++                continue;
++            }
++#endif
+             [[unroll]]
+             for (uint i = 0; i < EL_W; ++i) {
+                 shmem[shmem_base + i * BLOCK_SIZE + tid] = reg[i];
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index e72def47ec5a3e8faafb101978e49548ec62ca1e..c4febce065cd6ce94556e8f9d0f671fd7ae9dafa 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1094,6 +1094,9 @@ void process_shaders() {
+     string_to_spv("fwht_f32", "fwht.comp", {{"A_TYPE", "float"}});
+     string_to_spv("fwht_signed_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SIGNED", "1"}});
+     string_to_spv("fwht_shmem_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}});
++    string_to_spv("fwht_shmem_signed_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SIGNED", "1"}});
++    string_to_spv("fwht_shmem_sg_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SHMEM_SUBGROUP", "1"}});
++    string_to_spv("fwht_shmem_sg_signed_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SHMEM_SUBGROUP", "1"}, {"FWHT_SIGNED", "1"}});
+     string_to_spv("fwht_f16", "fwht.comp", {{"A_TYPE", "float16_t"}});
+     string_to_spv("fwht_shmem_f16", "fwht.comp", {{"A_TYPE", "float16_t"}, {"FWHT_SHMEM", "1"}});
+     string_to_spv("count_equal_i32", "count_equal.comp", merge_maps(base_dict, {{"A_TYPE", "int"}, {"B_TYPE", "int"}, {"D_TYPE", "int"}}));

@@ -1,0 +1,23 @@
+From 7423b1ed66a3b7cbd630ce65a8e6175589a11f7a Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sun, 29 Nov 2026 03:49:49 -0500
+Subject: [PATCH 10/15] vulkan: extend PTQ1_0 MMVQ single-pass CG up to 5 (M=5
+ single weight pass)
+
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 6518600ff6c6d3dc3e4cd540349ccc3684c83543..828a7d06fa6f260a87709ecdfdc89b7f2232b7e1 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3450,7 +3450,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][GGML_TYPE_PTQ1_0][i],
+                                         "mul_mat_vec_ptq1_0_q8_1_f32", arr_dmmv_ptq1_0_q8_1_f32_len[reduc], arr_dmmv_ptq1_0_q8_1_f32_data[reduc],
+                                         "main", mul_mat_vec_num_bindings, sizeof(vk_mat_vec_push_constants),
+-                                        {4*rm_kq_int, 1, 1}, {wg_size_subgroup_int, 4*rm_kq_int, i+1, (i + 1 == 4 ? 4u : 3u)},
++                                        {4*rm_kq_int, 1, 1}, {wg_size_subgroup_int, 4*rm_kq_int, i+1, (i + 1 <= 5 ? (uint32_t)(i + 1) : 4u)},
+                                         1, true, use_subgroups, subgroup_size_int);
+             }
+ #endif // GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT

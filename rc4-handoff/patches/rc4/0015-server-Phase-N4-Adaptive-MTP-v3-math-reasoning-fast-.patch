@@ -1,0 +1,159 @@
+From 086933edd77aa4d1214d9fb3c499b4e3182abc5a Mon Sep 17 00:00:00 2001
+From: Bonsai Vulkan Optimization <bonsai-dev@example.invalid>
+Date: Sun, 29 Nov 2026 10:54:13 -0500
+Subject: [PATCH 15/15] server: Phase N4 Adaptive MTP v3 (math-reasoning
+ fast-demote + asymmetric 2-slot allocation)
+
+---
+ tools/server/server-context.cpp | 78 +++++++++++++++++++++++++--------
+ 1 file changed, 60 insertions(+), 18 deletions(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 587bc0b11b94a0a986bec02dff2f102869f9db83..bd072bc3cd005c03a17181fd8f1637dbf273f71b 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -643,12 +643,31 @@ struct server_slot {
+         return cap;
+     }
+ 
++    // Phase N4.B asymmetric 2-slot mode: 0=d1d1 (default), 1=d2d1 (M=5), 2=d3d0 (M=5), 3=auto
++    static int adaptive_mtp_asym_mode() {
++        static const int mode = []() {
++            const char * e = std::getenv("LLAMA_MTP_ASYM_MODE");
++            if (!e || e[0] == '\0') return 0;
++            if (std::strcmp(e, "d2d1") == 0) return 1;
++            if (std::strcmp(e, "d3d0") == 0) return 2;
++            if (std::strcmp(e, "auto") == 0) return 3;
++            return 0;
++        }();
++        return mode;
++    }
++
+     bool has_structured_grammar() const {
+         if (!task) return false;
+         return !task->params.sampling.grammar.empty() || !task->params.sampling.grammar_triggers.empty();
+     }
+ 
+-    int get_adaptive_n_draft_max(int n_active_gen) {
++    float adaptive_priority_score() const {
++        float sc = spec_d_init ? spec_ema_acc : (has_structured_grammar() ? 0.92f : (task && task->params.sampling.temp >= 0.5f ? 0.45f : 0.75f));
++        if (has_structured_grammar()) sc += 0.10f;
++        return sc;
++    }
++
++    int get_adaptive_n_draft_max(int n_active_gen, bool is_higher_peer = false, float peer_score = 0.75f) {
+         int base = get_n_draft_max();
+         if (base <= 0 || !adaptive_mtp_enabled()) {
+             return base;
+@@ -664,7 +683,7 @@ struct server_slot {
+                 spec_ema_acc = 0.92f;
+             } else if (task && task->params.sampling.temp >= 0.5f) {
+                 spec_d_cur   = 2;
+-                spec_ema_acc = 0.55f;
++                spec_ema_acc = 0.50f;
+             } else if (n_past >= 48000) {
+                 spec_d_cur   = 3;
+                 spec_ema_acc = 0.65f;
+@@ -678,11 +697,23 @@ struct server_slot {
+         if (n_past >= 16384 && !gram && d > 3) {
+             d = 3;
+         }
+-        // Hardware-aware concurrency rule:
+-        // - 2 active slots: cap at d=1 (M_total = 4 <= CG=5 single-pass PTQ1_0 weight read!)
+-        // - 3+ active slots: cap at d=3 (M_total = 12..16 tiled GEMM sweet spot!)
++        // Hardware-aware concurrency rule (Phase N4.B asymmetric 2-slot support):
+         if (n_active_gen == 2) {
+-            d = std::min(d, adaptive_mtp_conc2_cap());
++            const int amode = adaptive_mtp_asym_mode();
++            int cap = adaptive_mtp_conc2_cap();
++            if (amode == 1) {
++                cap = is_higher_peer ? 2 : 1; // M_total = 3 + 2 = 5 (CG=5 single-pass)
++            } else if (amode == 2) {
++                cap = is_higher_peer ? 3 : 0; // M_total = 4 + 1 = 5 (CG=5 single-pass)
++            } else if (amode == 3) {
++                const float my_sc = adaptive_priority_score();
++                if (is_higher_peer && my_sc >= 0.88f && peer_score < 0.52f) {
++                    cap = (peer_score < 0.35f) ? 3 : 2;
++                } else if (!is_higher_peer && peer_score >= 0.88f && my_sc < 0.52f) {
++                    cap = (my_sc < 0.35f) ? 0 : 1;
++                }
++            }
++            d = std::min(d, cap);
+         } else if (n_active_gen >= 3) {
+             d = std::min(d, 3);
+         }
+@@ -693,12 +724,12 @@ struct server_slot {
+         if (!adaptive_mtp_enabled() || n_draft == 0) {
+             return;
+         }
+-        // Only adapt single-slot state when not concurrency-throttled so 2-slot cap doesn't bias EMA
++        const float step_acc = (float) n_accepted / (float) n_draft;
++        spec_ema_acc = 0.75f * spec_ema_acc + 0.25f * step_acc;
++        // Under 2+ concurrent slots, track live EMA for asymmetric ranking without churning single-slot d
+         if (n_active_gen >= 2) {
+             return;
+         }
+-        const float step_acc = (float) n_accepted / (float) n_draft;
+-        spec_ema_acc = 0.75f * spec_ema_acc + 0.25f * step_acc;
+         spec_d_hold += 1;
+         if (n_accepted == n_draft) {
+             spec_consec_full += 1;
+@@ -710,19 +741,21 @@ struct server_slot {
+         const size_t n_past = prompt.tokens.size();
+         const bool allow_d4 = gram || (n_past < 16384);
+ 
+-        // Fast promote 3->4 only on clear structured/high-predictability runs (4 straight 3/3 accepts)
+-        const bool fast_promote = (spec_d_cur == 3 && allow_d4 && spec_consec_full >= 4 && spec_ema_acc >= 0.93f);
+-        // Fast demote 3->2 at very long context if acceptance is clearly low
++        // Phase N4.A fix: require 6 straight full accepts (ema >= 0.95) for non-grammar 3->4 fast-promote
++        // AND fast-demote 4->3 immediately on low acceptance (n_accepted <= 1 or ema < 0.78 after 3 steps)
++        // so math_reasoning is never trapped in slow d=4!
++        const bool fast_promote     = (spec_d_cur == 3 && allow_d4 && spec_consec_full >= 6 && spec_ema_acc >= 0.95f);
++        const bool fast_d4_demote   = (spec_d_cur == 4 && !gram && (n_accepted <= 1 || (spec_d_hold >= 3 && spec_ema_acc < 0.78f)));
+         const bool fast_long_demote = (spec_d_cur == 3 && n_past >= 24576 && spec_d_hold >= 5 && spec_ema_acc < 0.52f);
+-        if (spec_d_hold < 10 && !fast_promote && !fast_long_demote) {
++        if (spec_d_hold < 10 && !fast_promote && !fast_d4_demote && !fast_long_demote) {
+             return;
+         }
+ 
+         int next_d = spec_d_cur;
+         if (spec_d_cur == 4) {
+-            if (spec_ema_acc < (gram ? 0.72f : 0.78f)) next_d = 3;
++            if (fast_d4_demote || spec_ema_acc < (gram ? 0.72f : 0.80f)) next_d = 3;
+         } else if (spec_d_cur == 3) {
+-            if (allow_d4 && spec_ema_acc >= (gram ? 0.88f : 0.93f)) next_d = 4;
++            if (allow_d4 && spec_ema_acc >= (gram ? 0.88f : 0.94f)) next_d = 4;
+             else if (spec_ema_acc < 0.52f) next_d = 2;
+         } else if (spec_d_cur == 2) {
+             if (spec_ema_acc >= 0.74f) next_d = 3;
+@@ -731,7 +764,7 @@ struct server_slot {
+             if (spec_ema_acc >= 0.42f) next_d = 2;
+         }
+         if (next_d != spec_d_cur) {
+-            SLT_DBG(*this, "adaptive MTP v2: d %d -> %d (ema=%.3f, gram=%d, n_past=%zu)\n", spec_d_cur, next_d, spec_ema_acc, (int) gram, n_past);
++            SLT_DBG(*this, "adaptive MTP v3: d %d -> %d (ema=%.3f, gram=%d, n_past=%zu)\n", spec_d_cur, next_d, spec_ema_acc, (int) gram, n_past);
+             spec_d_cur       = next_d;
+             spec_d_hold      = 0;
+             spec_consec_full = 0;
+@@ -3969,10 +4002,19 @@ private:
+                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+ 
+                 int n_active_gen = 0;
++                bool is_higher_peer = false;
++                float peer_score = 0.75f;
++                const float my_score = slot.adaptive_priority_score();
+                 for (const auto & s_chk : slots) {
+-                    if (s_chk.state == SLOT_STATE_GENERATING) n_active_gen++;
++                    if (s_chk.state == SLOT_STATE_GENERATING) {
++                        n_active_gen++;
++                        if (s_chk.id != slot.id) {
++                            peer_score = s_chk.adaptive_priority_score();
++                            is_higher_peer = (my_score > peer_score) || (my_score == peer_score && slot.id < s_chk.id);
++                        }
++                    }
+                 }
+-                const int n_draft_max = slot.get_adaptive_n_draft_max(n_active_gen);
++                const int n_draft_max = slot.get_adaptive_n_draft_max(n_active_gen, is_higher_peer, peer_score);
+ 
+                 if (n_draft_max > 0) {
+                     GGML_ASSERT(slot.can_speculate());

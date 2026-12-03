@@ -1,31 +1,52 @@
-# URI Bonsai 2.5 optimization: pause and pickup handoff
+# URI Bonsai 2.5 optimization: handoff and current state
+
+## Resumed, qualified, and promoted: RC5.1 (`ab1b52a03`) — December 3, 2026
+
+**Project resumed at the owner's direction on December 3, 2026.** Rather than replaying the halted Dec 2 diagnostic wrapper, clean source work and fresh Ninja builds (`build/v2-rc51-clean` with Vulkan SDK `glslc`) were executed inside `neon-bonsai-lab` (`~/workspace/bonsai-optimization/worktrees/v2-opt`, branch `exp/v2-opt`), transferred with SHA-256 verification to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV) in two measured sprints (**RC5 `76f7ba73f`** → **RC5.1 `ab1b52a03`**).
+
+### Current Production & Source State
+- **Live Hermes release:** **RC5.1 (`ab1b52a035d280565c27fda90f87068b198eca02`, tree `b1450bc6f033ff695f83a9390d792e458838be3b`)**, promoted as an immutable read-only release and verified against [rc5.1_freeze.json](../rc5.1-handoff/profiles/rc5.1_freeze.json) (15 SHA-256 verified files + unified `DVM2` nested draft vocab `draft_vocab_nested_128k.bin`, SHA-256 `85ec292ef69fe3379a4687fd05697a4c1778ed953d2a8395afdc558131ecf3d6`).
+- **Live Hermes profile (owner-approved):** **`2×64K` concurrent slots (`-np 2 -c 131072`)**, **`--reasoning auto`**, `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1`, `--slot-prompt-similarity 0.2`, `--cache-ram 8192`, `LLAMA_MTP_ADAPTIVE=1`, `LLAMA_MTP_DRAFT_VOCAB_MAP=draft_vocab_nested_128k.bin`, steady-state VRAM `~11.48 GiB` (`> 4.5 GiB` headroom on RX 9060 XT).
+- **Immutable rollback reference:** Frozen **RC4 (`086933edd77aa4d1214d9fb3c499b4e3182abc5a`)** remains completely untouched on disk alongside its freeze manifest and prior service backups for instant rollback.
+- **Key records added on December 3, 2026:**
+  - [RC5.1 source handoff](../rc5.1-handoff/README.md) & [ordered patches](../rc5.1-handoff/patches/) (`086933edd..ab1b52a03`, `13 files changed, +420/-46`)
+  - [RC5.1 qualification report](RC5_1-QUALIFICATION-2026-12-03.md)
+  - [Hermes prefix-cache audit & RC5.1 cutover](HERMES-RC5_1-CUTOVER-2026-12-03.md)
+  - [Sprint 3 (RC6) further optimization plan](SPRINT3-OPTIMIZATION-PLAN-2026-12-03.md)
+- **Operational guard for future benchmarks:** `hermes-inference-model.service` is active on URI using `~11.48 GiB` VRAM. Any future Sprint 3 GPU benchmark run on URI must explicitly coordinate a clean maintenance window (stop the live model service before benchmarking, verify clean idle VRAM, and restore the live service afterward).
+
+---
+
+## Historical pause record (December 2, 2026)
+
+*Preserved verbatim below for complete provenance.*
 
 **Paused at the owner's direction on December 2, 2026.** Do not start GPU jobs, replay a queued run, or change production while paused. The latest F6-R A/B attempt ended at launch; B never started. There is no new physical result to finish. Frozen RC4 remains the reference; RC5 is not qualified.
 
-## What this project optimizes
+### What this project optimizes
 
 Ternary Bonsai 2.5 27B PTQ1_0-MTP on the RX 9060 XT 16 GB (RDNA 4 `gfx1200`, Vulkan), for reliable Hermes inference and Librarian work. Optimize useful response latency and validated output, not decode speed alone. Keep the existing Hermes/Hindsight setup separate. Development and offline qualification belong inside GYLF's `neon-bonsai-lab`, not the GYLF host or the `gylf-sandbox` Hermes VM. URI is for reviewed physical runs only. The integrated GPU drives the desktop; do not change display configuration or device permissions to make a test work.
 
-## Reproduce the frozen reference, not a new release
+### Reproduce the frozen reference, not a new release
 
 - Start with [Neon's source handoff](../rc4-handoff/README.md), its [40-file manifest](../rc4-handoff/MANIFEST.sha256), ordered patch series, profiles, fixtures and reproduction scripts. The source handoff entered this private repository at `4e06ce02dec6b923aa56b5dcffa234bcf1ea6183`. The original transfer is under `~/.gemini/antigravity/scratch/bonsai-optimization/handoff/rc4-source-handoff` on URI.
 - RC4 commit `086933edd77aa4d1214d9fb3c499b4e3182abc5a`, tree `e351ae9ce84b343ba10a77047f46e7ee22c38f3b`; upstream llama.cpp b12760 `d9dae03443bd8cae19b2ecd75d5da316b0b238e7`. The RC3 and RC3 fix-only controls are distinct. The exact patch order and upstream trees are in Neon's handoff. A matching source tree does not imply a byte-identical rebuilt binary.
 - The archived primary profile is 64K per agent with two slots; archived single-slot and full-vocabulary fallbacks are documented. Do not infer the live profile from these examples. Keep shipped artifacts and model weights immutable. This repository deliberately excludes binaries, weights, credentials, private logs and live service configuration.
 
-## What was measured
+### What was measured
 
 - Earlier RC4 screening reduced short-prompt response time from 3.48 s to 2.10 s in that comparison; the long-prompt case changed little. Both arms passed 3/4 quality cases and missed the same rare-text case. A seven-pair screen completed, but a later long sweep stopped with a server left running; do not infer a reliable long-context speculative break-even. Offline teardown fixes later passed 31 CPU cleanup trials.
 - An early warm-up exceeded the original 128 MiB device-wide GTT limit (+252.6 MiB) before the adaptive arm. The log separately showed a 149.6 MiB context checkpoint, not proof it caused the full increase. Use the exact reviewed profile for future guards; do not import the old limit or raise it simply to complete a run.
 - Astra physically confirmed one uncached 32K request against the exact archived answer and one uncached 61,440-token single-slot request: exact 326-byte answer, 66 tokens through EOS, 129.098 s and 5.660 Wh GPU board energy. These were control confirmations, not throughput claims or proof for every slot/workload.
 - Historical F6-R arm A passed its exact golden response and required snapshots. Arm B matched all 32 comparable fields but failed because four mandatory scheduling receipts were missing from its linked Vulkan artifact. A stale object survived an incremental build; the executable version and registered hash were not proof every final source file was linked. Historical A and B used Vulkan logits and host selection; native Vulkan sampling, compact-vocabulary physical arms C/D, and any gain from the catch-up path remain unqualified. See [Astra's continuation](ASTRA-CONTINUATION.md) for CPU sampler evidence and diagnostic scope.
 
-## Where the project stopped
+### Where the project stopped
 
 Clean, cache-disabled GYLF builds used separate directories under `~/workspace/bonsai-optimization/f6r-clean-pair-dec02`. Four CPU-only pairs passed and the stale-library negative check worked. No offline Vulkan ICD was available. The reviewed archive is `~/workspace/bonsai-optimization/f6r-ab-bind-dec02/uri-clean-ab-review.tar.gz` (SHA-256 `fec545a88616076e09c8bf99cb768f2acaffeb9e76e80d0ad71acf63661a2b1c`). Review the bound package record for the diagnostic commits, manifest and mapped-library identity checks. None of this qualified the actual physical launch path.
 
 The staged URI attempt under `~/Projects/ternary_bonsai_2.5_9060XT_optimization/f6r-clean-ab-dec02` used `uri-clean-ab-dec02.service`. Package receipts passed, then A stopped at **execution privileges**, before the test scope or model started. B never ran. The expected restrictions were UID 1000, NoNewPrivs set, and zero effective, permitted and ambient capabilities. The outer unit reported `NoNewPrivileges=no`, a likely lead but not an original field-by-field witness. Passive follow-up found no remaining server or test listener and a runtime-suspended RX 9060 XT at idle memory. Formal cleanup was not certified: the original-time-window guardian and containment receipts are missing, and admission is pending at sequence 39. Treat this as an invalid attempt, not a failed model comparison.
 
-## How a successor can pick this up
+### How a successor can pick this up
 
 1. Wait for the owner to resume this project. Read the last committed records in this order: [attempt outcome](F6R-AB-EXECUTION-2026-12-02.md), [launch preflight](F6R-LAUNCH-PREFLIGHT-2026-12-02.md), [admission hold](F6R-ADMISSION-HOLD-2026-12-02.md), and [independent recovery review](F6R-RECOVERY-REVIEW-2026-12-02.md). Preserve originals, hashes, prior failures and the full journal head. Do not replay or backdate ordinary closeout, delete or edit the journal, reuse the admission, or call passive idle proof of earlier containment.
 2. If the owner wants to resume the held diagnostic, have the maintainer and an independent reviewer establish exact failed dispatch/scope identity, original evidence, current resource recovery and journal integrity. No supported late/no-scope closeout was found. If no documented method applies, pause until an expressly approved incident-recovery path exists; missing or disputed evidence leaves the hold intact.

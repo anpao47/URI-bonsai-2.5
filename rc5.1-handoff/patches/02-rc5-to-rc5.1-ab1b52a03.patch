@@ -1,0 +1,343 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 5c8cb5a95..f8f93e21b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1344,7 +1344,8 @@ static vk_fa_tuning_params get_fa_tuning_params_coopmat1(const vk_device& device
+         hsk % 16 == 0 && hsv % 16 == 0 && hsk <= 256 && hsv <= 256 &&
+         k_type == v_type && (k_type == GGML_TYPE_F16 || k_type == GGML_TYPE_BF16)) {
+         result.flip = true;
+-        result.flip_direct = !device->uma && qk_ratio > 1 && device->vendor_id != VK_VENDOR_ID_NVIDIA;
++        result.flip_direct = !device->uma && qk_ratio > 1 && device->vendor_id != VK_VENDOR_ID_NVIDIA &&
++                             !(device->architecture == AMD_RDNA4 && (hsk >= 256 || hsv >= 256));
+         if (force_flip != nullptr && strcmp(force_flip, "kvsep") == 0) {
+             result.flip_direct = false;
+         } else if (force_flip != nullptr && strcmp(force_flip, "direct") == 0) {
+@@ -1834,7 +1835,7 @@ static bool ggml_vk_matmul_cm1_int_shmem_support(const vk_device& device, const
+     bool has_dm   = false;    // d+m as vec2 + b-side sum
+     bool has_kvalues = false;
+     switch (src0_type) {
+-        case GGML_TYPE_Q4_0: case GGML_TYPE_Q5_0: case GGML_TYPE_Q8_0:
++        case GGML_TYPE_Q4_0: case GGML_TYPE_Q5_0: case GGML_TYPE_Q8_0: case GGML_TYPE_PTQ1_0:
+             break;
+         case GGML_TYPE_Q4_1: case GGML_TYPE_Q5_1:
+         case GGML_TYPE_Q4_K: case GGML_TYPE_Q5_K:
+@@ -2893,6 +2894,13 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             if (!rdna4) { cm1_create_mmq({GGML_TYPE_Q5_K, GGML_TYPE_Q8_1, false, false}, tc_mmq_cm1_int,   "matmul_q5_k_q8_1",   matmul_q5_k_q8_1_cm1_len,   matmul_q5_k_q8_1_cm1_data,   sizeof(vk_mat_mat_push_constants), 3); }
+             cm1_create_mmq({GGML_TYPE_Q6_K,   GGML_TYPE_Q8_1, false, false}, tc_mmq_cm1_int_k, "matmul_q6_k_q8_1",   matmul_q6_k_q8_1_cm1_len,   matmul_q6_k_q8_1_cm1_data,   sizeof(vk_mat_mat_push_constants), 3);
+             if (!rdna4) { cm1_create_mmq({GGML_TYPE_NVFP4, GGML_TYPE_Q8_1, false, false}, tc_mmq_cm1_int_k, "matmul_nvfp4_q8_1",  matmul_nvfp4_q8_1_cm1_len,  matmul_nvfp4_q8_1_cm1_data,  sizeof(vk_mat_mat_push_constants), 3); }
++            static const bool ptq1_cm1_int = []() {
++                const char * e = std::getenv("GGML_VK_PTQ1_CM1_INT");
++                return !e || (e[0] && e[0] != '0');
++            }();
++            if (ptq1_cm1_int) {
++                cm1_create_mmq({GGML_TYPE_PTQ1_0, GGML_TYPE_Q8_1, false, false}, tc_mmq_cm1_int, "matmul_ptq1_0_q8_1", matmul_ptq1_0_q8_1_cm1_len, matmul_ptq1_0_q8_1_cm1_data, sizeof(vk_mat_mat_push_constants), 3);
++            }
+         }
+ 
+         GGML_ASSERT(device->subgroup_ballot);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1.comp
+index eaf7eb65d..dc7de4b8c 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1.comp
+@@ -99,6 +99,8 @@ const uint QPITCH = BK_STEP * (BK / 4) + 4;
+ shared uint32_t buf_a_qs[BM * QPITCH];
+ #if defined(DATA_A_Q4_1) || defined(DATA_A_Q5_1) || defined(DATA_A_Q4_K) || defined(DATA_A_Q5_K)
+ shared vec2 buf_a_dm[BM * BK_STEP];   // .x = d, .y = m
++#elif defined(DATA_A_PTQ1_0)
++shared float buf_a_d[BM];
+ #else
+ shared float buf_a_d[BM * BK_STEP * KSCALES];
+ #endif
+@@ -114,7 +116,7 @@ shared float buf_b_s[BN * BK_STEP];
+ shared int8_t cm1_kvalues[16];
+ #endif
+ 
+-#if defined(DATA_A_QUANT_K) || defined(DATA_A_IQ4_XS) || defined(DATA_A_NVFP4)
++#if defined(DATA_A_QUANT_K) || defined(DATA_A_IQ4_XS) || defined(DATA_A_NVFP4) || defined(DATA_A_PTQ1_0)
+ #define LOAD_VEC_A 8
+ #else
+ #define LOAD_VEC_A (4 * QUANT_R)
+@@ -188,7 +190,9 @@ void main() {
+ #else
+     // L2-friendly workgroup scheduling
+     const uint blocks_n = (p.N + BN - 1) / BN;
+-#if defined(DATA_A_IQ4_XS)
++#if defined(DATA_A_PTQ1_0)
++    const uint a_panel_bytes = (BM * p.K * 7u) / 32u;
++#elif defined(DATA_A_IQ4_XS)
+     const uint a_panel_bytes = (BM * p.K) / 2 + (BM * p.K) / 32;
+ #else
+     const uint a_panel_bytes = BM * p.K + (BM * p.K) / 16;
+@@ -268,7 +272,11 @@ void main() {
+     const uint A_LOADS = (BM + loadstride_a - 1) / loadstride_a;
+     const uint B_LOADS = (BN + loadstride_b - 1) / loadstride_b;
+ 
++#if defined(DATA_A_PTQ1_0)
++    block_a_prefetch pre_a[A_LOADS];
++#else
+     block_a_prefetch pre_a[A_LOADS * BK_STEP];
++#endif
+     block_b_prefetch pre_b[B_LOADS * BK_STEP];
+ 
+     if (start_k < end_k) {
+@@ -299,6 +307,60 @@ void main() {
+         }
+ 
+         if (active_col_tile) {
++#if defined(DATA_A_PTQ1_0)
++        const uint K_SUB = BK / TK;
++        float k_sums[cms_per_row * cms_per_col * CM_ELEMS];
++        [[unroll]] for (uint ks = 0; ks < BK_STEP; ks++) {
++            coopmat<int8_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> cache_a[cms_per_row * K_SUB];
++            coopmat<int8_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> cache_b[cms_per_col * K_SUB];
++
++            [[unroll]] for (uint r = 0; r < cms_per_row; r++) {
++                [[unroll]] for (uint h = 0; h < K_SUB; h++) {
++                    coopMatLoad(cache_a[r * K_SUB + h], buf_a_qs, (a_row0 + r * TM) * QPITCH + ks * (BK / 4) + h * (TK / 4), QPITCH, gl_CooperativeMatrixLayoutRowMajor);
++                }
++            }
++            [[unroll]] for (uint c = 0; c < cms_per_col; c++) {
++                [[unroll]] for (uint h = 0; h < K_SUB; h++) {
++                    coopMatLoad(cache_b[c * K_SUB + h], buf_b_qs, (b_col0 + c * TN) * QPITCH + ks * (BK / 4) + h * (TK / 4), QPITCH, gl_CooperativeMatrixLayoutColumnMajor);
++                }
++            }
++
++            float scale_b[cms_per_col];
++            [[unroll]] for (uint c = 0; c < cms_per_col; c++) {
++                scale_b[c] = buf_b_d[ks * BN + b_col0 + c * TN + elem_col0];
++            }
++
++            [[unroll]] for (uint r = 0; r < cms_per_row; r++) {
++                [[unroll]] for (uint c = 0; c < cms_per_col; c++) {
++                    coopmat<int32_t, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator> acc =
++                        coopmat<int32_t, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator>(0);
++                    [[unroll]] for (uint h = 0; h < K_SUB; h++) {
++                        acc = coopMatMulAdd(cache_a[r * K_SUB + h], cache_b[c * K_SUB + h], acc);
++                    }
++                    const uint tile_idx = r * cms_per_col + c;
++                    [[unroll]] for (uint e = 0; e < CM_ELEMS; e++) {
++                        if (ks == 0u) {
++                            k_sums[tile_idx * CM_ELEMS + e] = float(acc[e]) * scale_b[c];
++                        } else {
++                            k_sums[tile_idx * CM_ELEMS + e] = fma(float(acc[e]), scale_b[c], k_sums[tile_idx * CM_ELEMS + e]);
++                        }
++                    }
++                }
++            }
++        }
++        [[unroll]] for (uint r = 0; r < cms_per_row; r++) {
++            float scale_a[CM_ELEMS];
++            [[unroll]] for (uint e = 0; e < CM_ELEMS; e++) {
++                scale_a[e] = buf_a_d[a_row0 + r * TM + cm_elem_row(e)];
++            }
++            [[unroll]] for (uint c = 0; c < cms_per_col; c++) {
++                const uint tile_idx = r * cms_per_col + c;
++                [[unroll]] for (uint e = 0; e < CM_ELEMS; e++) {
++                    sums[tile_idx * CM_ELEMS + e] = ACC_TYPE(fma(k_sums[tile_idx * CM_ELEMS + e], scale_a[e], float(sums[tile_idx * CM_ELEMS + e])));
++                }
++            }
++        }
++#else
+         [[unroll]] for (uint ks = 0; ks < BK_STEP; ks++) {
+             const uint K_SUB = BK / TK;
+ 
+@@ -440,6 +502,7 @@ void main() {
+             }
+ #endif // KSCALES
+         }
++#endif // DATA_A_PTQ1_0
+         }
+ 
+         barrier();
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl
+index 50c61f6cf..0ae846be5 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mmq_cm1_funcs.glsl
+@@ -504,6 +504,74 @@ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
+     }
+ }
+ 
++#elif defined(DATA_A_PTQ1_0)
++
++struct block_a_prefetch {
++    uint32_t w0;
++    uint32_t w1;
++    float16_t d;
++};
++
++block_a_prefetch block_a_load_ptq1_0(uint ib_ptq, uint loadr) {
++    block_a_prefetch blk;
++    blk.w0 = data_a_packed32[ib_ptq].qs[loadr];
++    if (loadr == 0u) {
++        blk.w1 = data_a_packed32[ib_ptq].qs[4];
++        blk.d  = data_a_packed32[ib_ptq].d;
++    } else if (loadr == 1u) {
++        blk.w1 = data_a_packed32[ib_ptq].qs[5];
++        blk.d  = float16_t(0.0);
++    } else if (loadr == 2u) {
++        blk.w1 = uint(data_a_packed32[ib_ptq].qh);
++        blk.d  = float16_t(0.0);
++    } else {
++        blk.w1 = 0u;
++        blk.d  = float16_t(0.0);
++    }
++    return blk;
++}
++
++void block_a_to_shmem_ptq1_0(block_a_prefetch blk, uint buf_ib, uint loadr, bool row_ok, uint k_base, uint end_k) {
++    const uint base = buf_ib * QPITCH;
++    uint p02 = blk.w0 & 0x00FF00FFu;
++    uint p13 = (blk.w0 >> 8u) & 0x00FF00FFu;
++    [[unroll]] for (uint step = 0u; step < 5u; ++step) {
++        const uint r02 = p02 * 3u;
++        const uint r13 = p13 * 3u;
++        const uint tu = ((r02 >> 8u) & 0x00030003u) | (r13 & 0x03000300u);
++        buf_a_qs[base + step * 4u + loadr] = ((tu | 0x80808080u) - 0x01010101u) ^ 0x80808080u;
++        p02 = r02 & 0x00FF00FFu;
++        p13 = r13 & 0x00FF00FFu;
++    }
++    if (loadr < 2u) {
++        uint q02 = blk.w1 & 0x00FF00FFu;
++        uint q13 = (blk.w1 >> 8u) & 0x00FF00FFu;
++        [[unroll]] for (uint step = 0u; step < 5u; ++step) {
++            const uint r02 = q02 * 3u;
++            const uint r13 = q13 * 3u;
++            const uint tu = ((r02 >> 8u) & 0x00030003u) | (r13 & 0x03000300u);
++            buf_a_qs[base + 20u + step * 2u + loadr] = ((tu | 0x80808080u) - 0x01010101u) ^ 0x80808080u;
++            q02 = r02 & 0x00FF00FFu;
++            q13 = r13 & 0x00FF00FFu;
++        }
++        if (loadr == 0u) {
++            buf_a_d[buf_ib] = row_ok ? float(blk.d) : 0.0f;
++        }
++    } else if (loadr == 2u) {
++        const uint h = (blk.w1 & 0xFFu) | ((blk.w1 & 0xFF00u) << 8u);
++        const uint h0 = h * 3u;
++        const uint h1 = (h0 & 0x00FF00FFu) * 3u;
++        const uint h2 = (h1 & 0x00FF00FFu) * 3u;
++        const uint h3 = (h2 & 0x00FF00FFu) * 3u;
++        const uint w30 = ((h0 >> 8u) & 0x00000003u) | ((h0 >> 16u) & 0x00000300u) |
++                         ((h1 << 8u) & 0x00030000u) | ( h1         & 0x03000000u);
++        const uint w31 = ((h2 >> 8u) & 0x00000003u) | ((h2 >> 16u) & 0x00000300u) |
++                         ((h3 << 8u) & 0x00030000u) | ( h3         & 0x03000000u);
++        buf_a_qs[base + 30u] = ((w30 | 0x80808080u) - 0x01010101u) ^ 0x80808080u;
++        buf_a_qs[base + 31u] = ((w31 | 0x80808080u) - 0x01010101u) ^ 0x80808080u;
++    }
++}
++
+ #endif
+ 
+ // ===== B-side: load and store =====
+@@ -553,7 +621,29 @@ void block_b_to_shmem(block_b_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
+             const uint ib = pos_b_ib + buf_ib * p.stride_b / BK;
+ #endif
+ 
+-#define PREFETCH_BLOCK(blk)                                                                     \
++#if defined(DATA_A_PTQ1_0)
++#define PREFETCH_A_BLOCK(blk)                                                                   \
++    [[unroll]] for (uint li = 0; li < A_LOADS; li++) {                                          \
++        const uint buf_ib = loadc_a + li * loadstride_a;                                        \
++        if (buf_ib < BM) {                                                                      \
++            if ((ir * BM + buf_ib) < p.M && (blk) < end_k) {                                    \
++                const uint ib = pos_a_ib + buf_ib * (p.stride_a / BK);                          \
++                pre_a[li] = block_a_load_ptq1_0(ib >> 2u, loadr_a);                             \
++            } else {                                                                            \
++                pre_a[li].w0 = 0u; pre_a[li].w1 = 0u; pre_a[li].d = float16_t(0.0);             \
++            }                                                                                   \
++        }                                                                                       \
++    }
++#define STORE_A_BLOCK(blk)                                                                      \
++    [[unroll]] for (uint li = 0; li < A_LOADS; li++) {                                          \
++        const uint buf_ib = loadc_a + li * loadstride_a;                                        \
++        if (buf_ib < BM) {                                                                      \
++            const bool row_ok = (ir * BM + buf_ib) < p.M;                                       \
++            block_a_to_shmem_ptq1_0(pre_a[li], buf_ib, loadr_a, row_ok, (blk), end_k);          \
++        }                                                                                       \
++    }
++#else
++#define PREFETCH_A_BLOCK(blk)                                                                   \
+     [[unroll]] for (uint li = 0; li < A_LOADS; li++) {                                          \
+         const uint buf_ib = loadc_a + li * loadstride_a;                                        \
+         if (buf_ib < BM) {                                                                      \
+@@ -564,7 +654,21 @@ void block_b_to_shmem(block_b_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
+                 pre_a[li * BK_STEP + ks] = block_a_load(ib_k, loadr_a);                         \
+             }                                                                                   \
+         }                                                                                       \
+-    }                                                                                           \
++    }
++#define STORE_A_BLOCK(blk)                                                                      \
++    [[unroll]] for (uint li = 0; li < A_LOADS; li++) {                                          \
++        const uint buf_ib = loadc_a + li * loadstride_a;                                        \
++        if (buf_ib < BM) {                                                                      \
++            [[unroll]] for (uint ks = 0; ks < BK_STEP; ks++) {                                  \
++                const bool in_bounds = (blk) + ks * BK < end_k;                                 \
++                block_a_to_shmem(pre_a[li * BK_STEP + ks], buf_ib, ks, loadr_a, in_bounds);     \
++            }                                                                                   \
++        }                                                                                       \
++    }
++#endif
++
++#define PREFETCH_BLOCK(blk)                                                                     \
++    PREFETCH_A_BLOCK(blk)                                                                       \
+     [[unroll]] for (uint li = 0; li < B_LOADS; li++) {                                          \
+         const uint buf_ib = loadc_b + li * loadstride_b;                                        \
+         if (buf_ib < BN) {                                                                      \
+@@ -577,15 +681,7 @@ void block_b_to_shmem(block_b_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
+     }
+ 
+ #define STORE_BLOCK_TO_LDS(blk)                                                                 \
+-    [[unroll]] for (uint li = 0; li < A_LOADS; li++) {                                          \
+-        const uint buf_ib = loadc_a + li * loadstride_a;                                        \
+-        if (buf_ib < BM) {                                                                      \
+-            [[unroll]] for (uint ks = 0; ks < BK_STEP; ks++) {                                  \
+-                const bool in_bounds = (blk) + ks * BK < end_k;                                 \
+-                block_a_to_shmem(pre_a[li * BK_STEP + ks], buf_ib, ks, loadr_a, in_bounds);     \
+-            }                                                                                   \
+-        }                                                                                       \
+-    }                                                                                           \
++    STORE_A_BLOCK(blk)                                                                          \
+     [[unroll]] for (uint li = 0; li < B_LOADS; li++) {                                          \
+         const uint buf_ib = loadc_b + li * loadstride_b;                                        \
+         if (buf_ib < BN) {                                                                      \
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index c4febce06..30e1fd5f3 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -651,7 +651,8 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
+ #endif
+ 
+         if (!f16acc && coopmat && (tname == "q4_0" || tname == "q4_1" || tname == "q5_0" || tname == "q5_1" || tname == "q8_0" || tname == "iq4_nl" || tname == "iq4_xs" || tname == "mxfp4"
+-                     || tname == "q3_k" || tname == "q4_k" || tname == "q5_k" || tname == "q6_k" || tname == "nvfp4")) {
++                     || tname == "q3_k" || tname == "q4_k" || tname == "q5_k" || tname == "q6_k" || tname == "nvfp4"
++                     || (tname == "ptq1_0" && shader_name == "matmul"))) {
+             string_to_spv(shader_name + "_" + tname + "_q8_1", "mul_mmq_cm1.comp", merge_maps(merge_maps(base_dict, float_type_dict), {{data_a_key, "1"}, {"D_TYPE", "float"}, {"D_TYPE_VEC4", "vec4"}}), fp16, coopmat, coopmat2, f16acc);
+         }
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 6516f8c2a..888b76014 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -748,7 +748,11 @@ struct server_slot {
+             spec_d_hold      = 0;
+             spec_consec_full = 0;
+             if (gram) {
+-                spec_d_cur   = 4;
++                static const bool gram_d5 = []() {
++                    const char * e = std::getenv("LLAMA_MTP_GRAMMAR_D5");
++                    return e == nullptr || std::strcmp(e, "0") != 0;
++                }();
++                spec_d_cur   = (gram_d5 && base >= 5) ? 5 : 4;
+                 spec_ema_acc = 0.92f;
+             } else if (task && task->params.sampling.temp >= 0.5f) {
+                 spec_d_cur   = 2;
+@@ -824,7 +828,9 @@ struct server_slot {
+         }
+ 
+         int next_d = spec_d_cur;
+-        if (spec_d_cur == 4) {
++        if (spec_d_cur >= 5) {
++            if (spec_ema_acc < 0.78f) next_d = 4;
++        } else if (spec_d_cur == 4) {
+             if (fast_d4_demote || spec_ema_acc < (gram ? 0.72f : 0.80f)) next_d = 3;
+         } else if (spec_d_cur == 3) {
+             if (allow_d4 && spec_ema_acc >= (gram ? 0.88f : 0.94f)) next_d = 4;

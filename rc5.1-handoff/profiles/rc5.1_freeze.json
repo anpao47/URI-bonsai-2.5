@@ -1,0 +1,92 @@
+{
+  "tag": "RC5.1",
+  "release_dir": "releases/rc5.1-vulkan-bonsai",
+  "commit": "ab1b52a035d280565c27fda90f87068b198eca02",
+  "short_commit": "ab1b52a03",
+  "parent_rc5_commit": "76f7ba73fcb9b46aab99b4b8b3273a6ed146d04d",
+  "parent_rc4_commit": "086933edd",
+  "patch_vs_rc4": {
+    "path": "campaign_v2/rc51_ab1b52a03.patch",
+    "bytes": 45991,
+    "sha256": "e3f46b08f3cb3229cfb69dac32685210cf3766285cfdbeb8617b3ee614b9b357"
+  },
+  "included_optimizations": [
+    "All RC4 optimizations & fixes (086933edd)",
+    "76f7ba73f (RC5): RDNA4 per-N Wave32 (N>=4) + single-pass CG<=6 for PTQ1_0 (GGML_VK_PTQ1_W32_MIN_N=4, GGML_VK_PTQ1_CG_MAX=6); multi-column MUL_MAT_ADD fusion (GGML_VK_FUSE_MMV_ADD_MULTI=1); K/V-only single-layer draft catch-up (BONSAI_DRAFT_KV_ONLY=1); DVM2 prefix-nested draft vocab (64K subset 128K subset 248K) with O(1) online promotion; Adaptive MTP v4 (2x64K d2d2 default, auto-cap to 1 at >=32K)",
+    "ab1b52a03 (RC5.1): RDNA4 PTQ1_0 INT8 WMMA prefill (matmul_ptq1_0_q8_1_cm1, 1-pass 128-elem unpack, hoisted scale_a, ks-outer loop; INT32->FP32 accumulation); RDNA4 FlashAttention kvsep LDS staging for HSK/HSV>=256; grammar-only d=5 Adaptive MTP (LLAMA_MTP_GRAMMAR_D5=1, adaptive 5->4 demotion below ema<0.78)"
+  ],
+  "frozen_utc": "2026-12-03T11:47:57.153119+00:00",
+  "model_path": "models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf",
+  "model_sha256": "e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431",
+  "draft_vocab_files": {
+    "config/draft_vocab/draft_vocab_nested_128k.bin": {
+      "bytes": 524304,
+      "sha256": "85ec292ef69fe3379a4687fd05697a4c1778ed953d2a8395afdc558131ecf3d6"
+    }
+  },
+  "recommended_operating_points": {
+    "hermes_1x64k_default": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 1 -c 65536 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.2 --cache-ram 8192",
+    "hermes_2x64k_concurrent": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 2 -c 131072 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.2 --cache-ram 8192"
+  },
+  "safe_rollback_hierarchy": [
+    "1. RC5.1 Adaptive MTP v4 + grammar d=5 + DVM2 nested vocab (ab1b52a03, default)",
+    "2. RC5.1 with --spec-draft-n-max 4 (disables grammar d=5; zero recompile)",
+    "3. RC5.1 with GGML_VK_PTQ1_CM1_INT=0 (reverts prefill matmul to FP16 cm1; zero recompile)",
+    "4. RC5.1 with full 248K draft vocab (unset LLAMA_MTP_DRAFT_VOCAB_MAP; zero recompile)",
+    "5. Immutable Frozen RC4 (releases/rc4-vulkan-bonsai, commit 086933edd, config/rc4_freeze.json)"
+  ],
+  "files": {
+    "libggml-base.so.1.1.0": {
+      "bytes": 1000184,
+      "sha256": "18b2eaa90cca60f2aaf32501ae185454fe72c82ef78b1f30ed8e992ae4797646"
+    },
+    "libggml-cpu.so.1.1.0": {
+      "bytes": 1479816,
+      "sha256": "023d2b0833833eb0d52e82c79a0445b9788269eb302914c1335c28f947af09dc"
+    },
+    "libggml-vulkan.so.1.1.0": {
+      "bytes": 51754184,
+      "sha256": "774adbc65a36975f6532936f5e92e9ee4eda37596603331544110b65f75bb0c2"
+    },
+    "libggml.so.1.1.0": {
+      "bytes": 56208,
+      "sha256": "4e619919659a9ccce240e71ca6f75f23a1bc60017a6d0bd6fb24e5db8c8db509"
+    },
+    "libllama-bench-impl.so": {
+      "bytes": 490056,
+      "sha256": "6501c90eb6ce192dbf1ca76e8ddf6137f5ace98491364bfe5e91f2c9d6d5dc1b"
+    },
+    "libllama-common.so.1.1.0": {
+      "bytes": 6928368,
+      "sha256": "6952e6be496373d08767a7ec49ce17d47719ba112f384c6a0722e2b35711db07"
+    },
+    "libllama-perplexity-impl.so": {
+      "bytes": 164776,
+      "sha256": "c091358bc4e3ecc837085f208f4c2b887228b3a640aa1d3341410456349786dd"
+    },
+    "libllama-server-impl.so": {
+      "bytes": 4803880,
+      "sha256": "832825bed66bca12e1109ffb2e4f653dd9a0d71ec8581105fb23587ab0f8f7a5"
+    },
+    "libllama.so.1.1.0": {
+      "bytes": 6143416,
+      "sha256": "f7876fd500a3e5cc76bb5e60fe5a0a8200f91c190426efdc001bf54bffc5d9d3"
+    },
+    "libmtmd.so.1.1.0": {
+      "bytes": 3020248,
+      "sha256": "a6334817f13a68e80d3dad15df15f8e1c7d28724c153dfe402089258f5658681"
+    },
+    "llama-bench": {
+      "bytes": 17888,
+      "sha256": "9afffdf5814b51e48bfc436c31fc1c6950f69a6f534387187655b5e5c12e7ef4"
+    },
+    "llama-perplexity": {
+      "bytes": 15968,
+      "sha256": "ede0681db8478599da544de2acaae03a292db3c48a38ef73214e93b04f1d0e79"
+    },
+    "llama-server": {
+      "bytes": 30872,
+      "sha256": "7ae48141348afc8b614eaa3f1c648a157630cb26f1f85050c20e09f1df5ff664"
+    }
+  }
+}

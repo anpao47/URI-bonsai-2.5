@@ -1,5 +1,24 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## Sprint 3 qualified and promoted: RC6 (`570f2387f`) — December 3, 2026
+
+**Sprint 3 executed, qualified, promoted, and cut over on December 3, 2026.** Clean source work (`exp/v3-sprint3`) and a fresh, cache-disabled Ninja build (`build/v3-rc6-clean`, `[548/548]`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).
+
+### Current Production & Source State
+- **Live Hermes release:** **RC6 (`570f2387f688543ef109104893a62a28b3475568`, tree `e35e8b8bede172bf863c4814cb5530b8888ff8aa`)**, promoted as an immutable read-only release (`releases/rc6-vulkan-bonsai`) and verified against [rc6_freeze.json](../rc6-handoff/profiles/rc6_freeze.json) (13 SHA-256 verified files + unified `DVM2` nested draft vocab `draft_vocab_nested_128k.bin`).
+- **Live Hermes profile:** **`2×64K` concurrent slots (`-np 2 -c 131072`)**, **`--reasoning auto`**, alias `bonsai-rc6`, `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1`, `--slot-prompt-similarity 0.2`, `--cache-ram 8192`, `LLAMA_MTP_ADAPTIVE=1`, `LLAMA_MTP_DRAFT_VOCAB_MAP=draft_vocab_nested_128k.bin`, steady-state VRAM `11,471 / 16,304 MiB` (`4,833 MiB` headroom).
+- **Headline measured gains (`RC6` vs. `RC5.1` / `Frozen RC4`):**
+  - `16K` cold prefill: `635.5 → 715.9 tok/s` (`+12.65%`, `-2.80 s` TTFT vs. RC5.1; `+27.61%`, `-6.12 s` vs. RC4).
+  - `61K` near-capacity (`60,387` tok): `539.2 → 595.9 tok/s` (`112.02 s → 101.38 s`, **`-10.64 s`** vs. RC5.1; **`-28.48 s`** vs. RC4; exact SHA-256 `b4e3662fae33e853`).
+  - `short6_pp_gm`: `+8.22%` vs. RC5.1 (`+20.35%` vs. RC4); `16K` cached TTFT `-3.87%` vs. RC5.1 (`-9.05%` vs. RC4).
+  - Decode & fidelity: `750/750` GFX1200 op-audit (`5x_rep_diff = 0.000000`), `core5_gm` `+0.21%` / `all6_gm` `+0.24%` vs. RC5.1, `TV = 0.0 / JSD = 0.0` at `T = 0.8`, `4/4` GDN rollback parity, `PPL = 11.0366 ± 0.4723` (`<= 11.067`).
+- **Immutable rollback references:** Both **RC5.1 (`ab1b52a03`)** and **Frozen RC4 (`086933edd`)** remain completely untouched on disk alongside their freeze manifests and service backups.
+- **Key RC6 records:**
+  - [RC6 source handoff](../rc6-handoff/README.md) & [patches](../rc6-handoff/patches/) (`ab1b52a03..570f2387f`, `7 files changed, +206/-13`)
+  - [RC6 qualification & cutover report](RC6-QUALIFICATION-2026-12-03.md)
+
+---
+
 ## Resumed, qualified, and promoted: RC5.1 (`ab1b52a03`) — December 3, 2026
 
 **Project resumed at the owner's direction on December 3, 2026.** Rather than replaying the halted Dec 2 diagnostic wrapper, clean source work and fresh Ninja builds (`build/v2-rc51-clean` with Vulkan SDK `glslc`) were executed inside `neon-bonsai-lab` (`~/workspace/bonsai-optimization/worktrees/v2-opt`, branch `exp/v2-opt`), transferred with SHA-256 verification to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV) in two measured sprints (**RC5 `76f7ba73f`** → **RC5.1 `ab1b52a03`**).

@@ -19,6 +19,7 @@
 - **Key RC7 records:**
   - [RC7 source handoff](../rc7-handoff/README.md) & [patches](../rc7-handoff/patches/) (`570f2387f..78a6566ba`, `10 files changed, +223/-19`)
   - [RC7 qualification & cutover report](RC7-QUALIFICATION-2026-12-03.md)
+  - [Sprint 5 (RC8) phased optimization plan & handoff](RC8-PHASED-SPRINT-PLAN-2026-12-03.md) — ready-to-execute Phase 0–6 plan covering **RC8a** (Adaptive MTP `d=5`/`6`, `RMS_NORM_MUL + fwht_signed` + `SILU_MUL`/`SIGMOID_MUL` grouping, GDN `CONCAT+CONT` elimination, conditional `ctx_dft` device `h_nextn`) and **RC8b** (RDNA4 `mul_mmq_cm1` `PTQ1_0 Q8_128` unpack ALU & LDS optimization).
 
 ---
 

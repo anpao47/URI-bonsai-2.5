@@ -20,6 +20,7 @@ Source provenance, qualification history, and optimization roadmap for **Ternary
 
 ## Repository Guide
 
+- **[Sprint 5 (RC8) phased optimization plan & handoff (2026-12-03)](docs/RC8-PHASED-SPRINT-PLAN-2026-12-03.md)** — next-sprint phased roadmap combining **RC8a** (Adaptive MTP `d=5`/`6` promotion, fused `RMS_NORM_MUL + fwht_signed` + `SILU_MUL`/`SIGMOID_MUL` prefill grouping, GDN `CONCAT+CONT` elimination, conditional device-resident `ctx_dft` `h_nextn`) and **RC8b** (deep RDNA4 `mul_mmq_cm1` `PTQ1_0 Q8_128` ternary unpack ALU & LDS optimization).
 - **[RC7 source handoff](rc7-handoff/README.md)** — incremental RC6→RC7 (`04-rc6-to-rc7-78a6566ba.patch`) and cumulative RC4→RC7 (`rc4-to-rc7-78a6566ba.patch`) patches, [checksum manifest](rc7-handoff/MANIFEST.sha256), portable [RC7 serving profiles](rc7-handoff/profiles/rc7_profiles.env), and [freeze manifest](rc7-handoff/profiles/rc7_freeze.json).
 - **[RC7 qualification & cutover report (2026-12-03)](docs/RC7-QUALIFICATION-2026-12-03.md)** — Sprint 4 engineering stack (`fwht_signed_swiglu` + FWHT graph-optimizer protection + speculative target GPU sampling + `set_sampler` fast-path), 450/450 GFX1200 op audit, 4/0/0 AB/BA tables vs. RC6 & RC4, `61K` needle, fidelity gates, retired tracks, and live Hermes cutover verification.
 - **[Sprint 4 (RC7) phased optimization plan (2026-12-03)](docs/RC7-PHASED-SPRINT-PLAN-2026-12-03.md)** — profiler-grounded Phase 0–5 plan executed to produce RC7.

@@ -1,5 +1,29 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## Sprint 8 qualified and promoted: RC11 (`bfcac5ab5`) — December 4, 2026
+
+**Sprint 8 (RC11b RDNA4 Wave32 INT8 `Q×K^T` FlashAttention V2 + RC11c `--slot-prompt-similarity 0.05`) executed, qualified across both Legacy and Bench v2 suites, promoted, and cut over on December 4, 2026.** Clean source work (`exp/v8-rc11`) and a fresh, cache-disabled Ninja build (`build/v8-rc11-clean`, `[560/560]`, zero shader warnings, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).
+
+### Current Production & Source State
+- **Live Hermes release:** **RC11 (`bfcac5ab519ab7e7ef89ed7c0d4befeb75e1e7ee`, tree `3ab07158d7c3991a3e594fceecf8da480377769f`)**, promoted as an immutable read-only release (`releases/rc11-vulkan-bonsai`) and verified against [rc11_freeze.json](../rc11-handoff/profiles/rc11_freeze.json) (15 SHA-256 verified files + unified `DVM2` nested draft vocab `draft_vocab_nested_128k.bin`).
+- **Live Hermes profile:** **`2×64K` concurrent slots (`-np 2 -c 131072`)**, **`--reasoning auto`**, alias `bonsai-rc11`, `-b 2048 -ub 512`, `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1`, **`--slot-prompt-similarity 0.05`**, `--cache-ram 8192`, `LLAMA_MTP_ADAPTIVE=1`, `LLAMA_MTP_DRAFT_VOCAB_MAP=draft_vocab_nested_128k.bin`, steady-state VRAM `11,481 / 16,304 MiB` (`4,823 MiB` headroom).
+- **Headline measured gains (`RC11` vs. `RC10` / `Frozen RC4`):**
+  - `FA_49K` (`D=256 q8_0` kernel): `269.31 → 224.03 ms` (`37.13 → 44.63 TFLOPS`, **`+20.2%`**, `0` VGPR spills, `47.7 KB` LDS).
+  - `61K` near-capacity (`60,387` tok, 2-pair AB/BA): `841.59 → 882.80 tok/s` (`71.79 s → 68.44 s`, **`+4.90%`**, **`-3.35 s`** vs. RC10; **`+89.8%`**, **`-61.42 s`** vs. RC4; exact SHA-256 `b4e3662fae33e853`, 2/2 needle).
+  - Bench v2 `48K` cold prefill (`52,853` tok, 2-pair AB/BA): `862.18 → 892.20 tok/s` (`61.94 s → 59.89 s`, **`+3.48%`**, **`-2.05 s`** vs. RC10, 100% needle); `48K` cached 256-tok decode `46.72 → 50.75 tok/s` (**`+8.65%`**).
+  - Bench v2 Hermes 3-turn `--reasoning auto` (`--slot-prompt-similarity 0.05` vs `0.2`): `17.99 s → 17.26 s` (**`-4.09%`**, **`-0.73 s`**), Turn 2 prefix cache `0 → 743` tokens (`9.74%`), `100%` `2×64K 16K` dual-slot isolation (`agg = 72.84 tok/s`, `+1.07%`).
+  - `16K` cold prefill (4-pair AB/BA): `1,028.09 → 1,039.72 tok/s` (**`+1.13%`**, `4/0/0` vs. RC10; **`+85.64%`** vs. RC4, `2/0/0`); `short6_pp_gm` **`+1.05%`** (`4/0/0`).
+  - Orthogonal decode within `<= 0.5%`: `core5_gm` `-0.43%` (`+13.02%` vs. RC4), `all6_gm` `-0.35%` (`+14.10%` vs. RC4), `2×64K` `-0.15%` (`+49.39%` vs. RC4), `16K` cached decode `-0.38%` (`+30.53%` vs. RC4; Bench v2 `+0.01%`).
+  - Fidelity & safety (10/10 gates): `450/450` GFX1200 op-audit (`5x_rep_diff = 0.000000`), `4/4` exact golden RC4 SHA-256 pairs, `TV = 0.0 / JSD = 0.0` (`30/30` exact seeds at `T = 0.8`), `20/20` valid `grammar_T08`, `3/3` exact `grammar_d5` (`108.58 tok/s`), `4/4` GDN rollback parity, `PPL = 11.0366 ± 0.4723` (`<= 11.067`), peak `2×64K` VRAM `11,477.72 MiB` legacy / `11,753.77 MiB` Bench v2, peak junction `94.0 °C`.
+- **Killed/reverted & skipped Sprint 8 tracks:** Phase 1 decode/skinny `PTQ1_GATE_UP_SWIGLU` + `SK32_K4` (`-0.40%..+0.38%`, killed/reverted), Phase 2 MTP `ctx_dft` variants (RC10 already batches `M=2`; vocab/depth/conf_stop regressed acc/2x64K/SHA, killed/reverted), Phase 4 `QKV`/`QKVZ` prefill (`<= 7.0 ms/chunk = 1.56%` < `2.0%` Go/No-Go, skipped), Phase 5 mixed-contention sub-chunking (`mixed_pp` `-20.1%..-43.9%` > `8%` kill gate, killed/reverted; `--slot-prompt-similarity 0.05` kept).
+- **Immutable rollback references:** **RC10 (`dcc1bfd7c`)**, **RC9 (`ced1860b5`)**, **RC8 (`868a53440`)**, **RC7 (`78a6566ba`)**, **RC6 (`570f2387f`)**, **RC5.1 (`ab1b52a03`)**, and **Frozen RC4 (`086933edd`)** all remain untouched on disk alongside their freeze manifests and service backups (`run-model.rc10.bak`, `config.yaml.rc10.bak`).
+- **Key RC11 records:**
+  - [RC11 source handoff](../rc11-handoff/README.md) & [patches](../rc11-handoff/patches/) (`dcc1bfd7c..bfcac5ab5`, `5 files changed, +471/-11`)
+  - [RC11 qualification & cutover report](RC11-QUALIFICATION-2026-12-04.md)
+  - [Sprint 8 (RC11) phased optimization plan & handoff](RC11-PHASED-SPRINT-PLAN-2026-12-04.md)
+
+---
+
 ## Sprint 7 qualified and promoted: RC10 (`dcc1bfd7c`) — December 4, 2026
 
 **Sprint 7 (RC10a Skinny-Batch WMMA Decode + RC10b Fused `gate+up+SwiGLU` & Long-Context `FLASH_ATTN_EXT`) executed, qualified, promoted, and cut over on December 4, 2026.** Clean source work (`exp/v7-rc10`) and a fresh, cache-disabled Ninja build (`build/v7-rc10-clean`, zero shader warnings, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).

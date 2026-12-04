@@ -1,0 +1,122 @@
+{
+  "tag": "RC11",
+  "release_dir": "releases/rc11-vulkan-bonsai",
+  "commit": "bfcac5ab519ab7e7ef89ed7c0d4befeb75e1e7ee",
+  "short_commit": "bfcac5ab5",
+  "tree": "3ab07158d7c3991a3e594fceecf8da480377769f",
+  "parent_rc10_commit": "dcc1bfd7c26a55526ee280f3d33648ddd92f624a",
+  "parent_rc9_commit": "ced1860b5663dacf8cc9a1d52fea92f5255ff158",
+  "parent_rc8_commit": "868a53440559967a1f550b416ed8403be6de7018",
+  "parent_rc7_commit": "78a6566ba0bd1f673e83c831fb9621fc99cfc31d",
+  "parent_rc6_commit": "570f2387f688543ef109104893a62a28b3475568",
+  "parent_rc5_1_commit": "ab1b52a035d280565c27fda90f87068b198eca02",
+  "parent_rc5_commit": "76f7ba73fcb9b46aab99b4b8b3273a6ed146d04d",
+  "parent_rc4_commit": "086933edd",
+  "patch_vs_rc10": {
+    "path": "campaign_v8/patches/08-rc10-to-rc11-bfcac5ab5.patch",
+    "bytes": 29986,
+    "sha256": "0c00aa1c8571bca6b617d0a7b47428dfa9c80fe5dfa5e5068c08e8d6c9746ae2"
+  },
+  "patch_vs_rc4": {
+    "path": "campaign_v8/patches/rc4-to-rc11-bfcac5ab5.patch",
+    "bytes": 270375,
+    "sha256": "184d2901d5d9a765965a8cec9fdd4ee958a619d0a4c94834f3395ae54ecf85b7"
+  },
+  "included_optimizations": [
+    "All RC4 (086933edd) through RC10 (dcc1bfd7c) optimizations & fixes",
+    "bfcac5ab5 (RC11b Phase 3, GGML_VK_FA_RDNA4_D256_V2=1 default): RDNA4 Wave32 INT8 QxK^T FlashAttention V2 for D=256 q8_0 KV>=4096 N>=256 (dequant_q8_0_transpose_i8.comp per-row INT8 K + scale transpose halving K scratch VRAM, flash_attn_cm1_flip_q8k.comp 102.6 TOPS INT8 WMMA with uvec4 ds_read_b128 + 2-shuffle sshf softmax + exact FP16 PxV / FP32 Oacc, 0 VGPR spills, 47.7 KB LDS): FA_49K 269.3->224.0 ms (37.1->44.6 TFLOPS, +20.2%), 61K TTFT 71.79->68.44 s (-4.67%, pp +4.90%), Bench v2 48K cold TTFT 61.94->59.89 s (-3.32%, pp +3.48%) and 48K cached 256-tok decode +8.65%, 16K cold pp +1.13%; bit-exact 4/4 golden RC4 SHA pairs + 61K SHA b4e3662fae33e853 + PPL=11.0366",
+    "RC11c Phase 5 server profile tuning (--slot-prompt-similarity 0.05 vs RC10 0.2): Recovers Turn 2 Hermes prefix-cache reuse (0->743 tokens / 9.74%), cutting Bench v2 3-turn Hermes wall 17.99->17.26 s (-4.09%) while preserving 100% 2x64K dual-slot isolation"
+  ],
+  "frozen_utc": "2026-12-04T23:00:29.712885+00:00",
+  "model_path": "models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf",
+  "model_sha256": "e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431",
+  "draft_vocab_files": {
+    "config/draft_vocab/draft_vocab_nested_128k.bin": {
+      "bytes": 524304,
+      "sha256": "85ec292ef69fe3379a4687fd05697a4c1778ed953d2a8395afdc558131ecf3d6"
+    }
+  },
+  "recommended_operating_points": {
+    "hermes_1x64k_default": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 1 -c 65536 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.05 --cache-ram 8192 --reasoning auto",
+    "hermes_2x64k_concurrent": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 2 -c 131072 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.05 --cache-ram 8192 --reasoning auto"
+  },
+  "safe_rollback_hierarchy": [
+    "1. RC11 INT8 QxK^T FA V2 + --slot-prompt-similarity 0.05 (bfcac5ab5, default)",
+    "2. RC11 with GGML_VK_FA_RDNA4_D256_V2=0 (reverts INT8 QxK^T FA V2 to RC10 FP16 FA Wave32 Br=128; zero recompile)",
+    "3. RC11 with GGML_VK_FA_RDNA4_D256_V2=0 --slot-prompt-similarity 0.2 (exact RC10 behavior; zero recompile)",
+    "4. Immutable RC10 (releases/rc10-vulkan-bonsai, commit dcc1bfd7c, config/rc10_freeze.json)",
+    "5. Immutable RC9 (releases/rc9-vulkan-bonsai, commit ced1860b5, config/rc9_freeze.json)",
+    "6. Immutable RC8 (releases/rc8-vulkan-bonsai, commit 868a53440, config/rc8_freeze.json)",
+    "7. Immutable RC7 (releases/rc7-vulkan-bonsai, commit 78a6566ba, config/rc7_freeze.json)",
+    "8. Immutable RC6 (releases/rc6-vulkan-bonsai, commit 570f2387f, config/rc6_freeze.json)",
+    "9. Immutable RC5.1 (releases/rc5.1-vulkan-bonsai, commit ab1b52a03, config/rc5.1_freeze.json)",
+    "10. Immutable Frozen RC4 (releases/rc4-vulkan-bonsai, commit 086933edd, config/rc4_freeze.json)"
+  ],
+  "telemetry_qual": {
+    "legacy_peak_vram_2x64k_mib": 11477.72,
+    "bench_v2_peak_vram_2x64k_mib": 11753.77,
+    "peak_junction_c": 94.0
+  },
+  "files": {
+    "libggml-base.so.1.1.0": {
+      "bytes": 1000184,
+      "sha256": "1de4970204a68846732eb234aa5c4f858a1b24889da34d6a9f00c9da7f86ddd7"
+    },
+    "libggml-cpu.so.1.1.0": {
+      "bytes": 1683688,
+      "sha256": "8d07321f5fa1aae703fb14e8454d15e3a940a0f6a5820795ac66594fbacdfc14"
+    },
+    "libggml-vulkan.so.1.1.0": {
+      "bytes": 53614192,
+      "sha256": "9542c539b4f0c401be1ec5702b027fe216468a1d344937c3344c12fa5a4d87be"
+    },
+    "libggml.so.1.1.0": {
+      "bytes": 56208,
+      "sha256": "e75804a7aba814f8104188818dff40096320aaae6d1bca9c496e650df54f53db"
+    },
+    "libllama-bench-impl.so": {
+      "bytes": 490056,
+      "sha256": "4d466f0df78963f8f940d602d59ce9f1581b6b8579ef97cd154707557d4ee093"
+    },
+    "libllama-cli-impl.so": {
+      "bytes": 268744,
+      "sha256": "bcaa308e92a7ab2b9dfe198f5d42933e908ec772f4bb7b5fedda6a8da9c0f35f"
+    },
+    "libllama-common.so.1.1.0": {
+      "bytes": 6932544,
+      "sha256": "9392302b321acee4c0bdfe09ffa4ab886144e1241e37f81c81442d7a978867e4"
+    },
+    "libllama-perplexity-impl.so": {
+      "bytes": 164776,
+      "sha256": "f08943aea92521babaecae6c84ac30e34961a1f6d666252f87dbfbc7593f53c1"
+    },
+    "libllama-server-impl.so": {
+      "bytes": 7699144,
+      "sha256": "c08c302c7756e4dcaebdab8e7a4799489e9c60b38153b8a50a3acb51c7620a3f"
+    },
+    "libllama.so.1.1.0": {
+      "bytes": 6143416,
+      "sha256": "1c5d192823d56fd78e7c9d4b74d37d942e5b21f9387a33d7b4312b6abdc1c02d"
+    },
+    "libmtmd.so.1.1.0": {
+      "bytes": 3020248,
+      "sha256": "84702e64aad545c52eed66085f4d64b0e8af7b3f3b89f0dbc2987247e2210a56"
+    },
+    "llama-bench": {
+      "bytes": 17888,
+      "sha256": "47790860f4328ac1a52dc436224fe2f9d0f2cb55ed09b2210ef0336ad9a095dd"
+    },
+    "llama-cli": {
+      "bytes": 1322512,
+      "sha256": "58957e9f390f43c308d511b1b67177975eb45a27ae5a46a10613bfc5c0860a28"
+    },
+    "llama-perplexity": {
+      "bytes": 15968,
+      "sha256": "361dbae804f5c7f097593a992c10348d3d7bae7ad13cf6afc2171a7db6c8c027"
+    },
+    "llama-server": {
+      "bytes": 30872,
+      "sha256": "390430888cb75fadb3989a9be384ff9fd2645910f9c28fc69319a9e12132b22b"
+    }
+  }
+}

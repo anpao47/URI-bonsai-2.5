@@ -1,0 +1,580 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index e29ce3de8..3a3f72412 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -884,6 +884,7 @@ struct vk_device_struct {
+ 
+     vk_pipeline pipeline_dequant[GGML_TYPE_COUNT];
+     vk_pipeline pipeline_dequant_transpose[GGML_TYPE_COUNT]; // fused dequant+transpose for FA quant-KV
++    vk_pipeline pipeline_dequant_transpose_q8_i8; // fused q8_0->per-row int8+scale transpose for RDNA4 FA V2
+     vk_pipeline pipeline_dequant_mul_mat_vec_f32_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
+     vk_pipeline pipeline_dequant_mul_mat_vec_f16_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT][mul_mat_vec_max_cols];
+     vk_pipeline pipeline_dequant_mul_mat_vec_id_f32[DMMV_WG_SIZE_COUNT][GGML_TYPE_COUNT];
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 7fc7f7ad8..5963e6de9 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1496,7 +1496,8 @@ vk_fa_pipeline_state get_fa_pipeline_state(const vk_device& device, const vk_fa_
+                      (use_sparse        ? 16 : 0) |
+                      (params.q_in_regs  ? 32 : 0) |
+                      (params.flip       ? 64 : 0) |
+-                     (params.flip_direct ? 128 : 0);
++                     (params.flip_direct ? 128 : 0) |
++                     ((params.flip && k_type == GGML_TYPE_Q8_0 && v_type == GGML_TYPE_F16) ? 256 : 0);
+ 
+     const uint32_t subgroup_size = params.disable_subgroups ? 0 : params.subgroup_size;
+ 
+@@ -2474,9 +2475,16 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 continue;
+ #endif
+             } else if (flip) {
+-                if (f32acc) { spv_data = flash_attn_f32_f16_flip_cm1_data;        spv_size = flash_attn_f32_f16_flip_cm1_len; }
+-                else        { spv_data = flash_attn_f32_f16_flip_f16acc_cm1_data; spv_size = flash_attn_f32_f16_flip_f16acc_cm1_len; }
+-                name = aligned ? "flash_attn_f32_f16_aligned_flip_cm1" : "flash_attn_f32_f16_flip_cm1";
++                const bool flip_q8k = (fa.first.flags & 256) != 0;
++                if (flip_q8k && f32acc) {
++                    spv_data = flash_attn_f32_f16_flip_q8k_cm1_data;
++                    spv_size = flash_attn_f32_f16_flip_q8k_cm1_len;
++                    name = aligned ? "flash_attn_f32_f16_aligned_flip_q8k_cm1" : "flash_attn_f32_f16_flip_q8k_cm1";
++                } else {
++                    if (f32acc) { spv_data = flash_attn_f32_f16_flip_cm1_data;        spv_size = flash_attn_f32_f16_flip_cm1_len; }
++                    else        { spv_data = flash_attn_f32_f16_flip_f16acc_cm1_data; spv_size = flash_attn_f32_f16_flip_f16acc_cm1_len; }
++                    name = aligned ? "flash_attn_f32_f16_aligned_flip_cm1" : "flash_attn_f32_f16_flip_cm1";
++                }
+             } else {
+                 if (f32acc) { spv_data = flash_attn_f32_f16_cm1_data;        spv_size = flash_attn_f32_f16_cm1_len; }
+                 else        { spv_data = flash_attn_f32_f16_f16acc_cm1_data; spv_size = flash_attn_f32_f16_f16acc_cm1_len; }
+@@ -3774,6 +3782,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q5_1], "dequant_q5_1", dequant_q5_1_len, dequant_q5_1_data, "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q8_0], "dequant_q8_0", dequant_q8_0_len, dequant_q8_0_data, "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose[GGML_TYPE_Q8_0], "dequant_q8_0_transpose", dequant_q8_0_transpose_len, dequant_q8_0_transpose_data, "main", 2, 5 * sizeof(uint32_t), {256 * 16, 1, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_dequant_transpose_q8_i8, "dequant_q8_0_transpose_i8", dequant_q8_0_transpose_i8_len, dequant_q8_0_transpose_i8_data, "main", 2, 5 * sizeof(uint32_t), {256 * 32, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q2_K], "dequant_q2_k", dequant_q2_k_len, dequant_q2_k_data, "main", 2, 5 * sizeof(uint32_t), {256 * 64, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q3_K], "dequant_q3_k", dequant_q3_k_len, dequant_q3_k_data, "main", 2, 5 * sizeof(uint32_t), {256 * 64, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dequant[GGML_TYPE_Q4_K], "dequant_q4_k", dequant_q4_k_len, dequant_q4_k_data, "main", 2, 5 * sizeof(uint32_t), {256 * 32, 1, 1}, {}, 1);
+@@ -10040,13 +10049,37 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+ 
+     uint32_t nbk2_eff = (uint32_t)nbk2, nbk3_eff = (uint32_t)nbk3;
+     uint32_t nbv2_eff = (uint32_t)nbv2, nbv3_eff = (uint32_t)nbv3;
++    static const bool fa_rdna4_v2_env = []() {
++        const char * e = std::getenv("GGML_VK_FA_RDNA4_D256_V2");
++        return !e || (e[0] && e[0] != '0');
++    }();
++    const bool use_fa_q8k_v2 = fa_rdna4_v2_env &&
++                               ctx->device->architecture == AMD_RDNA4 &&
++                               ctx->device->coopmat_int_support &&
++                               use_dequant_kv && !kv_raw_strided &&
++                               k->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0 &&
++                               HSK == 256u && HSV == 256u && f32acc &&
++                               tuning_params.flip && !tuning_params.flip_direct &&
++                               tuning_params.subgroup_size == 32u &&
++                               tuning_params.block_rows == 128u &&
++                               tuning_params.block_cols == 32u &&
++                               !use_sparse && gqa_ratio == 1u && nek3 == 1u && nev3 == 1u &&
++                               ctx->device->pipeline_dequant_transpose_q8_i8 != nullptr &&
++                               N >= 256u && KV >= 4096u && (KV % 32u) == 0u;
+     if (use_dequant_kv) {
+         k_stride = HSK;
+         v_stride = HSV;
+-        nbk2_eff = (uint32_t)((uint64_t)HSK * KV * sizeof(ggml_fp16_t));
+-        nbk3_eff = (uint32_t)((uint64_t)HSK * KV * nek2 * sizeof(ggml_fp16_t));
+-        nbv2_eff = (uint32_t)((uint64_t)HSV * KV * sizeof(ggml_fp16_t));
+-        nbv3_eff = (uint32_t)((uint64_t)HSV * KV * nev2 * sizeof(ggml_fp16_t));
++        if (use_fa_q8k_v2) {
++            nbk2_eff = (uint32_t)((uint64_t)HSK * KV);
++            nbk3_eff = (uint32_t)((uint64_t)HSK * KV * nek2);
++            nbv2_eff = (uint32_t)((uint64_t)HSV * KV * sizeof(ggml_fp16_t));
++            nbv3_eff = (uint32_t)((uint64_t)HSV * KV * nev2 * sizeof(ggml_fp16_t));
++        } else {
++            nbk2_eff = (uint32_t)((uint64_t)HSK * KV * sizeof(ggml_fp16_t));
++            nbk3_eff = (uint32_t)((uint64_t)HSK * KV * nek2 * sizeof(ggml_fp16_t));
++            nbv2_eff = (uint32_t)((uint64_t)HSV * KV * sizeof(ggml_fp16_t));
++            nbv3_eff = (uint32_t)((uint64_t)HSV * KV * nev2 * sizeof(ggml_fp16_t));
++        }
+     }
+     auto fa_aligned = [&](const vk_fa_tuning_params & tp) {
+         // CM2 decoded K/V strides count whole blocks and do not need to be multiples of eight blocks.
+@@ -10079,8 +10112,9 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     // Only use mask opt when the mask is fairly large. This hasn't been tuned extensively.
+     bool use_mask_opt = mask && !use_sparse && nem1 >= 32 && nem0 * nem1 > 32768 && nem0 >= tuning_params.block_cols * 16
+                         && (ctx->device->architecture != vk_device_architecture::AMD_GCN || HSK > 256 || HSV > 256);
++    const ggml_type k_type_pipe = (use_fa_q8k_v2 && tuning_params.flip) ? GGML_TYPE_Q8_0 : k_type_eff;
+     vk_fa_pipeline_state fa_pipeline_state = get_fa_pipeline_state(ctx->device, tuning_params, HSK, HSV, aligned, f32acc,
+-                                                                   mask != nullptr, use_mask_opt, logit_softcap != 0, use_sparse, k_type_eff, v_type_eff);
++                                                                   mask != nullptr, use_mask_opt, logit_softcap != 0, use_sparse, k_type_pipe, v_type_eff);
+ 
+     vk_pipeline pipeline = nullptr;
+ 
+@@ -10330,7 +10364,10 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     }
+ 
+     if (use_dequant_kv) {
+-        const uint64_t k_sz = (uint64_t)ggml_nelements(k) * kv_scratch_ts;
++        const bool use_k_i8 = use_fa_q8k_v2 && tuning_params.flip;
++        const uint64_t k_sz = use_k_i8
++            ? ((((uint64_t)HSK * KV * nek2 * nek3) + ((uint64_t)sizeof(float) * KV * nek2 * nek3) + 255u) & ~255ULL)
++            : ((uint64_t)ggml_nelements(k) * kv_scratch_ts);
+         const uint64_t v_sz = (uint64_t)ggml_nelements(v) * kv_scratch_ts;
+         if (ctx->prealloc_size_x < k_sz + v_sz) {
+             ctx->prealloc_size_x = k_sz + v_sz;
+@@ -10368,7 +10405,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+             ggml_vk_dispatch_pipeline(ctx, subctx, cp_v, { v_buf, v_dst },
+                 make_pc((uint32_t)HSV, (uint32_t)nev2, (uint32_t)KV, v_nel), cpy_elems(v_nel));
+         } else {
+-            vk_pipeline tr_k = ctx->device->pipeline_dequant_transpose[k->type];
++            vk_pipeline tr_k = use_k_i8 ? ctx->device->pipeline_dequant_transpose_q8_i8 : ctx->device->pipeline_dequant_transpose[k->type];
+             vk_pipeline tr_v = ctx->device->pipeline_dequant_transpose[v->type];
+             ggml_pipeline_request_descriptor_sets(ctx, tr_k, 1);
+             ggml_pipeline_request_descriptor_sets(ctx, tr_v, 1);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dequant_q8_0_transpose_i8.comp b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_q8_0_transpose_i8.comp
+new file mode 100644
+index 000000000..179939926
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/dequant_q8_0_transpose_i8.comp
+@@ -0,0 +1,72 @@
++#version 450
++
++#extension GL_EXT_control_flow_attributes : enable
++#extension GL_EXT_shader_16bit_storage : require
++#extension GL_EXT_shader_8bit_storage : require
++#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
++#extension GL_KHR_shader_subgroup_basic : enable
++#extension GL_KHR_shader_subgroup_shuffle : enable
++
++#include "dequant_head.glsl"
++
++// Requantize + transpose Q8_0 K from [256, NH, KV] to contiguous per-row INT8 [256, KV, NH]
++// followed by float per-row scale [KV, NH] at float offset 64 * NH * KV in the same output buffer.
++layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
++
++layout (binding = 0) readonly buffer A  {block_q8_0_packed16 data_a[];};
++layout (binding = 1) writeonly buffer BU {uvec4 data_bu[];};
++layout (binding = 1) writeonly buffer BD {float data_bd[];};
++
++void main() {
++    const uint b = gl_LocalInvocationID.x & 7u;
++    const uint r = gl_WorkGroupID.x * 32u + (gl_LocalInvocationID.x >> 3u);
++    const uint NH  = p.K;
++    const uint KVn = p.stride_a;
++    if (r >= NH * KVn) {
++        return;
++    }
++
++    const uint h  = r % NH;
++    const uint kv = r / NH;
++    const uint ib = r * 8u + b;
++
++    const float d = float(data_a[ib].d);
++    int16_t raw[16];
++    int qmax = 0;
++    [[unroll]] for (uint i = 0u; i < 16u; ++i) {
++        raw[i] = data_a[ib].qs[i];
++        const int v = int(raw[i]);
++        const int q0 = bitfieldExtract(v, 0, 8);
++        const int q1 = bitfieldExtract(v, 8, 8);
++        qmax = max(qmax, max(abs(q0), abs(q1)));
++    }
++
++    float amax = abs(d) * float(qmax);
++    amax = max(amax, subgroupShuffleXor(amax, 1u));
++    amax = max(amax, subgroupShuffleXor(amax, 2u));
++    amax = max(amax, subgroupShuffleXor(amax, 4u));
++
++    const float ratio = (amax > 0.0f) ? (d * (127.0f / amax)) : 0.0f;
++
++    uint packed[8];
++    [[unroll]] for (uint w = 0u; w < 8u; ++w) {
++        const int v0 = int(raw[w * 2u]);
++        const int v1 = int(raw[w * 2u + 1u]);
++        const int q0 = clamp(int(roundEven(float(bitfieldExtract(v0, 0, 8)) * ratio)), -127, 127);
++        const int q1 = clamp(int(roundEven(float(bitfieldExtract(v0, 8, 8)) * ratio)), -127, 127);
++        const int q2 = clamp(int(roundEven(float(bitfieldExtract(v1, 0, 8)) * ratio)), -127, 127);
++        const int q3 = clamp(int(roundEven(float(bitfieldExtract(v1, 8, 8)) * ratio)), -127, 127);
++        packed[w] = (uint(q0) & 0xFFu) | ((uint(q1) & 0xFFu) << 8u) |
++                    ((uint(q2) & 0xFFu) << 16u) | ((uint(q3) & 0xFFu) << 24u);
++    }
++
++    const uint out_r = h * KVn + kv;
++    data_bu[out_r * 16u + b * 2u     ] = uvec4(packed[0], packed[1], packed[2], packed[3]);
++    data_bu[out_r * 16u + b * 2u + 1u] = uvec4(packed[4], packed[5], packed[6], packed[7]);
++    if (b == 0u) {
++        data_bd[64u * NH * KVn + out_r] = amax / 127.0f;
++    }
++}
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1_flip_q8k.comp b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1_flip_q8k.comp
+new file mode 100644
+index 000000000..03be0a6e6
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1_flip_q8k.comp
+@@ -0,0 +1,345 @@
++#version 450
++
++#extension GL_EXT_control_flow_attributes : enable
++#extension GL_EXT_shader_16bit_storage : require
++#extension GL_EXT_shader_8bit_storage : require
++#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
++
++#extension GL_KHR_shader_subgroup_basic : enable
++#extension GL_KHR_shader_subgroup_vote : enable
++#extension GL_KHR_shader_subgroup_shuffle : enable
++#extension GL_KHR_memory_scope_semantics : enable
++#extension GL_KHR_cooperative_matrix : enable
++
++#include "types.glsl"
++#include "flash_attn_base.glsl"
++
++// RC11b Phase 3 v5: RDNA4 Wave32 INT8 QxK^T (102.6 TOPS) + FP16 PxV FlashAttention
++// - uvec4 k_qs_lds (ds_read_b128 + ds_write_b128 for all 32 coopMatLoad(kb)!)
++// - RC10-style 2-shuffle sshf softmax via coopMatStore(acc0/acc1, sshf) -> 0 spills, 2 shuffles/tile!
++// - Contiguous per-row INT8 K (2 coalesced uvec4 loads/thread, half K DRAM & scratch VRAM)
++
++layout (binding = 0) readonly buffer QV4 {vec4 data_qv4[];};
++layout (binding = 1) readonly buffer KU8 {uvec4 data_ku8[];};
++layout (binding = 1) readonly buffer KD  {float data_kd[];};
++layout (binding = 2) readonly buffer VU  {uvec4 data_vu[];};
++layout (binding = 3) readonly buffer M   {float16_t data_m[];};
++
++const uint32_t K_QPITCH_V4 = 17u; // 16 uvec4 (256 int8) + 1 uvec4 pad (ds_read_b128!)
++const uint32_t fl_vtstride = 10u; // Bc(32)/4 + 2 (in uvec2 units = 8B)
++const uint32_t fl_sstride  = 9u;  // Bc(32)/4 + 1 (in vec4 units = 16B)
++
++// Total LDS: 8,704 + 128 + 20,480 + 18,432 = 47,744 B (vs 59,392 B in RC10!)
++shared uvec4 k_qs_lds[32u * K_QPITCH_V4];
++shared vec4  k_d_lds_v4[8u];
++shared uvec2 v_lds[256u * fl_vtstride];
++shared vec4  sshf[8u * 16u * fl_sstride];
++
++uvec4 k_pre_qs[2];
++float k_pre_d;
++uvec4 fl_vr[4];
++
++uint32_t fl_mo_offset, fl_mo_idx, fl_mo_word;
++
++uint32_t fl_mask_bits(const uint32_t j) {
++    if (!MASK_ENABLE || !USE_MASK_OPT) {
++        return 0u;
++    }
++    if (fl_mo_idx != j / 16u) {
++        fl_mo_idx = j / 16u;
++        fl_mo_word = data_mask_opt[fl_mo_offset + fl_mo_idx];
++    }
++    return (fl_mo_word >> ((j % 16u) * 2u)) & 0x3u;
++}
++
++uint32_t fl_next_tile(uint32_t j) {
++    while (j < end_j && fl_mask_bits(j) == MASK_OPT_ALL_NEG_INF) {
++        ++j;
++    }
++    return j;
++}
++
++void fl_load_k_i8(const uint32_t j, const uint32_t k_i8_base_v4, const uint32_t k_d_base_f32) {
++    const uint32_t k_c0 = gl_LocalInvocationIndex >> 4u; // 0..15
++    const uint32_t k_d4 = gl_LocalInvocationIndex & 15u; // 0..15
++    const uint32_t row0_off = k_i8_base_v4 + (j * 32u + k_c0) * 16u + k_d4;
++    k_pre_qs[0] = data_ku8[row0_off];
++    k_pre_qs[1] = data_ku8[row0_off + 16u * 16u];
++    if (gl_LocalInvocationIndex < 32u) {
++        k_pre_d = data_kd[k_d_base_f32 + j * 32u + gl_LocalInvocationIndex];
++    }
++}
++
++void fl_store_k_i8() {
++    const uint32_t k_c0 = gl_LocalInvocationIndex >> 4u;
++    const uint32_t k_d4 = gl_LocalInvocationIndex & 15u;
++    k_qs_lds[ k_c0        * K_QPITCH_V4 + k_d4] = k_pre_qs[0];
++    k_qs_lds[(k_c0 + 16u) * K_QPITCH_V4 + k_d4] = k_pre_qs[1];
++    if (gl_LocalInvocationIndex < 32u) {
++        k_d_lds_v4[gl_LocalInvocationIndex >> 2u][gl_LocalInvocationIndex & 3u] = k_pre_d;
++    }
++}
++
++void fl_load_v(const uint32_t j, const uint32_t v_offset) {
++    const uint32_t d = gl_LocalInvocationIndex & 31u;
++    const uint32_t c0 = (gl_LocalInvocationIndex >> 5u) * 4u;
++    [[unroll]] for (uint32_t l = 0u; l < 4u; ++l) {
++        fl_vr[l] = data_vu[(v_offset + (j * 32u + c0 + l) * v_stride) / 8u + d];
++    }
++}
++
++void fl_store_v() {
++    const uint32_t d0 = (gl_LocalInvocationIndex & 31u) * 8u;
++    const uint32_t c0 = (gl_LocalInvocationIndex >> 5u) * 4u;
++    [[unroll]] for (uint32_t dd = 0u; dd < 8u; ++dd) {
++        const uint32_t ddv = (dd + gl_LocalInvocationIndex) & 7u;
++        const uint32_t sh = (ddv & 1u) * 16u;
++        const uvec2 w = uvec2(((fl_vr[0][ddv >> 1u] >> sh) & 0xFFFFu) | (((fl_vr[1][ddv >> 1u] >> sh) & 0xFFFFu) << 16u),
++                              ((fl_vr[2][ddv >> 1u] >> sh) & 0xFFFFu) | (((fl_vr[3][ddv >> 1u] >> sh) & 0xFFFFu) << 16u));
++        v_lds[(d0 + ddv) * fl_vtstride + (c0 >> 2u)] = w;
++    }
++}
++
++void fl_sg_barrier() {
++    controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
++}
++
++void fl_rescale(inout coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> o, const uint32_t ss_base, const uint32_t lr, const uint32_t lc, const float alpha) {
++    fl_sg_barrier();
++    coopMatStore(o, sshf, ss_base, fl_sstride, gl_CooperativeMatrixLayoutRowMajor);
++    fl_sg_barrier();
++    [[unroll]] for (uint32_t v = 0u; v < 2u; ++v) {
++        const uint32_t a = ss_base + lr * fl_sstride + lc * 2u + v;
++        sshf[a] = sshf[a] * alpha;
++    }
++    fl_sg_barrier();
++    coopMatLoad(o, sshf, ss_base, fl_sstride, gl_CooperativeMatrixLayoutRowMajor);
++}
++
++void main() {
++    init_indices();
++
++    const uint32_t sg       = gl_SubgroupID;
++    const uint32_t lane     = gl_SubgroupInvocationID;
++    const uint32_t lr       = lane >> 1u;  // 0..15
++    const uint32_t lc       = lane & 1u;   // 0..1
++    const uint32_t row0     = i * 128u + sg * 16u;
++    const uint32_t myrow    = row0 + lr;
++    const uint32_t ss_base  = sg * 16u * fl_sstride;
++    const uint32_t q_offset = (iq2 * p.nb02 + iq3 * p.nb03) / 4u;
++
++    // Quantize Q -> Qa_i8[16] (reusing k_qs_lds before KV loop: 8*64 = 512 <= 544 uvec4!)
++    float q_amax = 0.0f;
++    if (myrow < N) {
++        const uint32_t q_row_base = q_offset / 4u + myrow * (p.nb01 / 4u);
++        for (uint32_t dv = lc; dv < 64u; dv += 2u) {
++            const vec4 v = abs(data_qv4[q_row_base + dv]);
++            q_amax = max(q_amax, max(max(v.x, v.y), max(v.z, v.w)));
++        }
++    }
++    q_amax = max(q_amax, subgroupShuffleXor(q_amax, 1u));
++    const float q_inv = (q_amax > 0.0f) ? (127.0f / q_amax) : 0.0f;
++    const float dq    = (q_amax / 127.0f) * p.scale;
++
++    coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> Qa_i8[16];
++    const uint32_t sg_q_v4 = sg * 64u;
++    [[unroll]] for (uint32_t pass = 0u; pass < 4u; ++pass) {
++        barrier();
++        const uint32_t q_row_base = q_offset / 4u + min(myrow, N - 1u) * (p.nb01 / 4u) + pass * 16u;
++        [[unroll]] for (uint32_t u = 0u; u < 2u; ++u) {
++            uint32_t pw[4];
++            [[unroll]] for (uint32_t w = 0u; w < 4u; ++w) {
++                uint32_t packed = 0u;
++                if (myrow < N) {
++                    const uint32_t dv = (lc * 2u + u) * 4u + w;
++                    const ivec4 qi = clamp(ivec4(roundEven(data_qv4[q_row_base + dv] * q_inv)), ivec4(-127), ivec4(127));
++                    packed = (uint(qi.x) & 0xFFu) | ((uint(qi.y) & 0xFFu) << 8u) |
++                             ((uint(qi.z) & 0xFFu) << 16u) | ((uint(qi.w) & 0xFFu) << 24u);
++                }
++                pw[w] = packed;
++            }
++            k_qs_lds[sg_q_v4 + lr * 4u + lc * 2u + u] = uvec4(pw[0], pw[1], pw[2], pw[3]);
++        }
++        fl_sg_barrier();
++        [[unroll]] for (uint32_t t = 0u; t < 4u; ++t) {
++            coopMatLoad(Qa_i8[pass * 4u + t], k_qs_lds, sg_q_v4 + t, 4u, gl_CooperativeMatrixLayoutRowMajor);
++        }
++    }
++    barrier();
++
++    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> Oacc[16];
++    [[unroll]] for (uint32_t t = 0u; t < 16u; ++t) {
++        Oacc[t] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0f);
++    }
++
++    float M = NEG_FLT_MAX_OVER_2;
++    float L = 0.0f;
++
++    float slope_v = 1.0f;
++    if (p.max_bias > 0.0f) {
++        slope_v = float(perElemOpComputeSlope(0, 0, 0.0f, iq2));
++    }
++
++    const uint32_t k_i8_base_v4 = (ik2 * p.nb12) / 16u;
++    const uint32_t k_d_base_f32 = (p.nb13 / 4u) + ik2 * KV;
++    const uint32_t v_offset     = (iv2 * p.nb22 + iv3 * p.nb23) / 2u;
++
++    uint32_t m_offset = 0u;
++    const uint32_t mo_stride = CEIL_DIV(KV, 16u * 32u);
++    fl_mo_offset = mo_stride * i;
++    fl_mo_idx = ~0u;
++    fl_mo_word = 0u;
++    if (p.nem2 != 1u || p.nem3 != 1u) {
++        m_offset += ((iq3 % p.nem3) * p.nem2 + (iq2 % p.nem2)) * p.nem1 * KV;
++        fl_mo_offset += ((iq3 % p.nem3) * p.nem2 + (iq2 % p.nem2)) * CEIL_DIV(p.nem1, 128u) * mo_stride;
++    }
++
++    uint32_t j = fl_next_tile(start_j);
++    if (j < end_j) {
++        fl_load_k_i8(j, k_i8_base_v4, k_d_base_f32);
++        fl_load_v(j, v_offset);
++    }
++
++    [[dont_unroll]]
++    while (j < end_j) {
++        const uint32_t jn = fl_next_tile(j + 1u);
++        const uint32_t mask_bits = fl_mask_bits(j);
++
++        barrier();
++        fl_store_k_i8();
++        fl_store_v();
++        barrier();
++        if (jn < end_j) {
++            fl_load_k_i8(jn, k_i8_base_v4, k_d_base_f32);
++            fl_load_v(jn, v_offset);
++        }
++
++        // 32 back-to-back 102.6 TOPS INT8 WMMAs with ds_read_b128 (uvec4 k_qs_lds)!
++        coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc0 = coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
++        coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc1 = coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
++        [[unroll]] for (uint32_t k = 0u; k < 16u; ++k) {
++            coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> kb0, kb1;
++            coopMatLoad(kb0, k_qs_lds, 0u  * K_QPITCH_V4 + k, K_QPITCH_V4, gl_CooperativeMatrixLayoutColumnMajor);
++            coopMatLoad(kb1, k_qs_lds, 16u * K_QPITCH_V4 + k, K_QPITCH_V4, gl_CooperativeMatrixLayoutColumnMajor);
++            acc0 = coopMatMulAdd(Qa_i8[k], kb0, acc0);
++            acc1 = coopMatMulAdd(Qa_i8[k], kb1, acc1);
++        }
++
++        // Store raw int32 accumulators into sshf -> RC10-exact 2-shuffle softmax!
++        fl_sg_barrier();
++        coopMatStore(acc0, sshf, ss_base,      fl_sstride, gl_CooperativeMatrixLayoutRowMajor);
++        coopMatStore(acc1, sshf, ss_base + 4u, fl_sstride, gl_CooperativeMatrixLayoutRowMajor);
++        fl_sg_barrier();
++
++        vec4 sv[4];
++        [[unroll]] for (uint32_t v = 0u; v < 4u; ++v) {
++            const vec4 raw_i = vec4(floatBitsToInt(sshf[ss_base + lr * fl_sstride + lc * 4u + v]));
++            sv[v] = raw_i * (dq * k_d_lds_v4[lc * 4u + v]);
++        }
++
++        if (LOGIT_SOFTCAP) {
++            [[unroll]] for (uint32_t v = 0u; v < 4u; ++v) {
++                sv[v] = p.logit_softcap * tanh(sv[v]);
++            }
++        }
++
++        if (MASK_ENABLE && mask_bits != MASK_OPT_ALL_ZERO && myrow < p.nem1) {
++            const uint32_t moff = m_offset + myrow * KV + j * 32u + lc * 16u;
++            [[unroll]] for (uint32_t v = 0u; v < 4u; ++v) {
++                sv[v] += slope_v * vec4(float(data_m[moff + v * 4u + 0u]),
++                                        float(data_m[moff + v * 4u + 1u]),
++                                        float(data_m[moff + v * 4u + 2u]),
++                                        float(data_m[moff + v * 4u + 3u]));
++            }
++        }
++
++        vec4 mv = max(max(sv[0], sv[1]), max(sv[2], sv[3]));
++        float mx = max(max(mv.x, mv.y), max(mv.z, mv.w));
++        mx = max(mx, subgroupShuffleXor(mx, 1u)) + FATTN_KQ_MAX_OFFSET;
++
++        if (subgroupAny(mx > M)) {
++            const float Mn = max(M, mx);
++            const float alpha = exp(M - Mn);
++            if (!subgroupAll(M == NEG_FLT_MAX_OVER_2)) {
++                [[unroll]] for (uint32_t t = 0u; t < 16u; ++t) {
++                    fl_rescale(Oacc[t], ss_base, lr, lc, alpha);
++                }
++            }
++            M = Mn;
++            L *= alpha;
++        }
++
++        fl_sg_barrier();
++        vec4 lv = vec4(0.0f);
++        [[unroll]] for (uint32_t v = 0u; v < 2u; ++v) {
++            const vec4 p0 = exp(sv[v * 2u]      - M);
++            const vec4 p1 = exp(sv[v * 2u + 1u] - M);
++            lv += p0 + p1;
++            sshf[ss_base + lr * fl_sstride + lc * 2u + v] = vec4(
++                uintBitsToFloat(packFloat2x16(f16vec2(float16_t(p0.x), float16_t(p0.y)))),
++                uintBitsToFloat(packFloat2x16(f16vec2(float16_t(p0.z), float16_t(p0.w)))),
++                uintBitsToFloat(packFloat2x16(f16vec2(float16_t(p1.x), float16_t(p1.y)))),
++                uintBitsToFloat(packFloat2x16(f16vec2(float16_t(p1.z), float16_t(p1.w))))
++            );
++        }
++        float ls = (lv.x + lv.y) + (lv.z + lv.w);
++        L += ls + subgroupShuffleXor(ls, 1u);
++        fl_sg_barrier();
++
++        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> Pa[2];
++        coopMatLoad(Pa[0], sshf, ss_base,      fl_sstride, gl_CooperativeMatrixLayoutRowMajor);
++        coopMatLoad(Pa[1], sshf, ss_base + 2u, fl_sstride, gl_CooperativeMatrixLayoutRowMajor);
++
++        [[unroll]] for (uint32_t t = 0u; t < 16u; ++t) {
++            [[unroll]] for (uint32_t c = 0u; c < 2u; ++c) {
++                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> Vb;
++                coopMatLoad(Vb, v_lds, t * 16u * fl_vtstride + c * 4u, fl_vtstride, gl_CooperativeMatrixLayoutColumnMajor);
++                Oacc[t] = coopMatMulAdd(Pa[c], Vb, Oacc[t]);
++            }
++        }
++
++        j = jn;
++    }
++
++    float oscale = 1.0f;
++    uint32_t o_row_offset;
++    if (p.k_num > 1u) {
++        o_row_offset = 256u * p.ne1 * (split_k_index + p.k_num * (myrow + p.ne2 * iq3)) / 4u + iq2 * 64u;
++        if (myrow < N && lc == 0u) {
++            const uint32_t lm_offset = 256u * p.ne1 * p.k_num * p.ne2 * p.ne3 + p.ne1 * 2u * (split_k_index + p.k_num * (myrow + p.ne2 * iq3));
++            data_o[lm_offset + iq2] = L;
++            data_o[lm_offset + p.ne1 + iq2] = M;
++        }
++    } else {
++        if ((p.mask_n_head_log2 & SINK_ENABLE_BIT) != 0u) {
++            const float sink = float(perElemOpGetSink(0, 0u, 0.0f, iq2));
++            float ms = 1.0f;
++            float vs = 1.0f;
++            if (sink > M) {
++                ms = exp(M - sink);
++            } else {
++                vs = exp(sink - M);
++            }
++            L = L * ms + vs;
++            oscale = ms;
++        }
++        oscale *= (L == 0.0f) ? 0.0f : (1.0f / L);
++        o_row_offset = (iq3 * p.ne2 * p.ne1 * 256u + iq2 * 256u + myrow * p.ne1 * 256u) / 4u;
++    }
++
++    [[unroll]] for (uint32_t t = 0u; t < 16u; ++t) {
++        fl_sg_barrier();
++        coopMatStore(Oacc[t], sshf, ss_base, fl_sstride, gl_CooperativeMatrixLayoutRowMajor);
++        fl_sg_barrier();
++        [[unroll]] for (uint32_t v = 0u; v < 2u; ++v) {
++            const uint32_t d4 = t * 4u + lc * 2u + v;
++            const vec4 o = sshf[ss_base + lr * fl_sstride + lc * 2u + v] * oscale;
++            if (myrow < N && d4 < 64u) {
++                data_ov4[o_row_offset + d4] = o;
++            }
++        }
++    }
++}
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 5f59c7cc8..f2b3a3f4d 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -772,6 +772,10 @@ void process_shaders() {
+                 fa_flip_dict.erase("DATA_A_IQ4_NL");
+                 string_to_spv("flash_attn_f32_f16_flip", "flash_attn_cm1_flip.comp",
+                     merge_maps(fa_flip_dict, {{"Q_TYPE", "float"}, {"D_TYPE", "float"}, {"D_TYPEV4", "vec4"}, {"COOPMAT", "1"}}), fp16, true, false, f16acc);
++                if (!f16acc) {
++                    string_to_spv("flash_attn_f32_f16_flip_q8k", "flash_attn_cm1_flip_q8k.comp",
++                        merge_maps(fa_flip_dict, {{"Q_TYPE", "float"}, {"D_TYPE", "float"}, {"D_TYPEV4", "vec4"}, {"COOPMAT", "1"}}), fp16, true, false, false);
++                }
+ #endif
+             }
+ 
+@@ -876,6 +880,7 @@ void process_shaders() {
+         // Fused dequant+transpose variant for FA quant-KV (per-head-contiguous f16 scratch).
+         if (tname == "q8_0") {
+             string_to_spv("dequant_" + tname + "_transpose", "dequant_" + tname + ".comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float16_t"}, {"DEQUANT_TRANSPOSE", "1"}}));
++            string_to_spv("dequant_q8_0_transpose_i8", "dequant_q8_0_transpose_i8.comp", merge_maps(base_dict, {{data_a_key, "1"}, {"D_TYPE", "float16_t"}}));
+         }
+ 
+         shader = (tname == "f32" || tname == "f16" || tname == "bf16") ? "get_rows.comp" : "get_rows_quant.comp";

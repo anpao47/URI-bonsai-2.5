@@ -19,6 +19,7 @@
   - [RC8 source handoff](../rc8-handoff/README.md) & [patches](../rc8-handoff/patches/) (`78a6566ba..868a53440`, `8 files changed, +511/-22`)
   - [RC8 qualification & cutover report](RC8-QUALIFICATION-2026-12-03.md)
   - [Sprint 5 (RC8) phased optimization plan & handoff](RC8-PHASED-SPRINT-PLAN-2026-12-03.md)
+  - [Sprint 6 (RC9) phased optimization plan & handoff](RC9-PHASED-SPRINT-PLAN-2026-12-04.md) — ready-to-execute Phase 0–6 plan covering **RC9a** (decode `mul_mat_vecq_ptq1_0` → `Q8_128` + RDNA4 `CG=8` single-pass `M=6..8` + confidence-gated draft early-exit) and **RC9b** (shared-`src1` `Q8_128` cache + fused `FWHT → Q8_128`, `mul_mmq_cm1` V3, and conditional chunkwise parallel `GATED_DELTA_NET`).
 
 ---
 

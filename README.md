@@ -20,6 +20,7 @@ Source provenance, qualification history, and optimization roadmap for **Ternary
 
 ## Repository Guide
 
+- **[Sprint 6 (RC9) phased optimization plan & handoff (2026-12-04)](docs/RC9-PHASED-SPRINT-PLAN-2026-12-04.md)** — next-sprint phased roadmap combining **RC9a** (decode `mul_mat_vecq_ptq1_0` → `Q8_128` + RDNA4 `CG=8` unlocking `2×64K d=3` & `1×64K d=6`, plus confidence-gated mid-cycle draft early-exit) and **RC9b** (shared-`src1` `Q8_128` cache + fused `FWHT → Q8_128`, `mul_mmq_cm1` V3 `BM=64` small-M + LDS LUT/double-buffering, and conditional chunkwise parallel WY-form `GATED_DELTA_NET`).
 - **[RC8 source handoff](rc8-handoff/README.md)** — incremental RC7→RC8 (`05-rc7-to-rc8-868a53440.patch`) and cumulative RC4→RC8 (`rc4-to-rc8-868a53440.patch`) patches, [checksum manifest](rc8-handoff/MANIFEST.sha256), portable [RC8 serving profiles](rc8-handoff/profiles/rc8_profiles.env), and [freeze manifest](rc8-handoff/profiles/rc8_freeze.json).
 - **[RC8 qualification & cutover report (2026-12-03)](docs/RC8-QUALIFICATION-2026-12-03.md)** — Sprint 5 engineering stack (RC8a fused GDN `CONCAT+TRANSPOSE+CONT+SSM_CONV+SILU` + RC8b RDNA4 `mul_mmq_cm1` `PTQ1_0 Q8_128` V2), 450/450 GFX1200 op audit, AB/BA tables vs. RC7 & RC4, `61K` needle (`85.37 s`), fidelity gates, retired tracks, and live Hermes cutover verification.
 - **[Sprint 5 (RC8) phased optimization plan & handoff (2026-12-03)](docs/RC8-PHASED-SPRINT-PLAN-2026-12-03.md)** — profiler-grounded Phase 0–6 plan executed to produce RC8.

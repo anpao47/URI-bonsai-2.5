@@ -20,6 +20,7 @@
   - [RC10 source handoff](../rc10-handoff/README.md) & [patches](../rc10-handoff/patches/) (`ced1860b5..dcc1bfd7c`, `5 files changed, +728/-30`)
   - [RC10 qualification & cutover report](RC10-QUALIFICATION-2026-12-04.md)
   - [Sprint 7 (RC10) phased optimization plan & handoff](RC10-PHASED-SPRINT-PLAN-2026-12-04.md)
+  - [Sprint 8 (RC11) phased optimization plan & handoff](RC11-PHASED-SPRINT-PLAN-2026-12-04.md) — ready-to-execute Phase 0–6 plan grounded in both RC10 qualification and Bench v2 Hermes baselines (`17.7K`/`52.8K` sustained 256-tok decode, `2×17.7K` long-context concurrent, mixed `17.7K` decode ∥ `13.1K` prefill, and 3-turn `--reasoning auto` tool loop).
 
 ---
 

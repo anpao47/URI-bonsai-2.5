@@ -21,6 +21,7 @@
   - [RC11 source handoff](../rc11-handoff/README.md) & [patches](../rc11-handoff/patches/) (`dcc1bfd7c..bfcac5ab5`, `5 files changed, +471/-11`)
   - [RC11 qualification & cutover report](RC11-QUALIFICATION-2026-12-04.md)
   - [Sprint 8 (RC11) phased optimization plan & handoff](RC11-PHASED-SPRINT-PLAN-2026-12-04.md)
+  - [Sprint 9 (RC12) phased optimization plan & handoff](RC12-PHASED-SPRINT-PLAN-2026-12-04.md) — ready-to-execute Phase 0–6 plan targeting `N<=16` GQA concurrent verify, fast GPU GDN speculative rollback & avoiding `ctx_dft` draft re-eval, long-context decode KV bandwidth, and chunked `coopmat1` `GATED_DELTA_NET` / pre-transposed `V` prefill.
 
 ---
 

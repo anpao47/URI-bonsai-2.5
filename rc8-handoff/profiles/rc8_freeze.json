@@ -1,0 +1,115 @@
+{
+  "tag": "RC8",
+  "release_dir": "releases/rc8-vulkan-bonsai",
+  "commit": "868a53440559967a1f550b416ed8403be6de7018",
+  "short_commit": "868a53440",
+  "tree": "6d5763b388def912c3f1b2cc3559fd88c25f98c8",
+  "parent_rc7_commit": "78a6566ba0bd1f673e83c831fb9621fc99cfc31d",
+  "parent_rc6_commit": "570f2387f688543ef109104893a62a28b3475568",
+  "parent_rc5_1_commit": "ab1b52a035d280565c27fda90f87068b198eca02",
+  "parent_rc5_commit": "76f7ba73fcb9b46aab99b4b8b3273a6ed146d04d",
+  "parent_rc4_commit": "086933edd",
+  "patch_vs_rc7": {
+    "path": "campaign_v5/05-rc7-to-rc8-868a53440.patch",
+    "bytes": 43268,
+    "sha256": "ef33c48f762e8726ab86310aa00090e070b4830f89b4a913ac486b874f97ed88"
+  },
+  "patch_vs_rc4": {
+    "path": "campaign_v5/rc4-to-rc8-868a53440.patch",
+    "bytes": 129275,
+    "sha256": "fad2486e183daab97be2df546235223bd93425013bb602acc430cb714d671243"
+  },
+  "included_optimizations": [
+    "All RC4 (086933edd), RC5 (76f7ba73f), RC5.1 (ab1b52a03), RC6 (570f2387f), and RC7 (78a6566ba) optimizations & fixes",
+    "df3058302 (RC8a Phase 3, GGML_VK_FUSE_GDN_CONV=1 default): Fused channels-first GDN CONCAT+TRANSPOSE+CONT+SSM_CONV+SILU (ssm_conv_concat.comp) for 48/48 prefill GDN layers under --spec-type draft-mtp (cparams.rs_replay), eliminating per-layer 19.6 MB prefill copy/transpose while leaving decode/rollback rs_replay_keep path untouched; bit-exact",
+    "868a53440 (RC8b Phase 5, GGML_VK_PTQ1_CM1_V2=1 default): RDNA4 mul_mmq_cm1 PTQ1_0 Q8_128 V2 kernel \u2014 uniform-wave subgroup load partitioning (0 intra-wave divergence), all-512-thread 4-thr/col B loader (pre_b 20->8 VGPRs), peeled K-loop overlapping buffer_load with WMMAs, [[dont_unroll]] ks + [[unroll]] h=0..1 (maxV 159->114, 3 waves/SIMD), and QPITCH=34 eliminating 16-lane ds_load_b64 LDS bank conflicts; bit-exact"
+  ],
+  "frozen_utc": "2026-12-04T04:51:29.061656+00:00",
+  "model_path": "models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf",
+  "model_sha256": "e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431",
+  "draft_vocab_files": {
+    "config/draft_vocab/draft_vocab_nested_128k.bin": {
+      "bytes": 524304,
+      "sha256": "85ec292ef69fe3379a4687fd05697a4c1778ed953d2a8395afdc558131ecf3d6"
+    }
+  },
+  "recommended_operating_points": {
+    "hermes_1x64k_default": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 1 -c 65536 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.2 --cache-ram 8192 --reasoning auto",
+    "hermes_2x64k_concurrent": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 2 -c 131072 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.2 --cache-ram 8192 --reasoning auto"
+  },
+  "safe_rollback_hierarchy": [
+    "1. RC8 fused GDN conv + RDNA4 mul_mmq_cm1 PTQ1_0 Q8_128 V2 + RC7 (868a53440, default)",
+    "2. RC8 with GGML_VK_PTQ1_CM1_V2=0 (reverts mul_mmq_cm1 PTQ1_0 Q8_128 to RC7 V1; zero recompile)",
+    "3. RC8 with GGML_VK_PTQ1_CM1_V2=0 GGML_VK_FUSE_GDN_CONV=0 (also disables fused GDN conv; RC7 behavior, zero recompile)",
+    "4. Immutable RC7 (releases/rc7-vulkan-bonsai, commit 78a6566ba, config/rc7_freeze.json)",
+    "5. Immutable RC6 (releases/rc6-vulkan-bonsai, commit 570f2387f, config/rc6_freeze.json)",
+    "6. Immutable RC5.1 (releases/rc5.1-vulkan-bonsai, commit ab1b52a03, config/rc5.1_freeze.json)",
+    "7. Immutable Frozen RC4 (releases/rc4-vulkan-bonsai, commit 086933edd, config/rc4_freeze.json)"
+  ],
+  "telemetry_qual": {
+    "peak_vram_2x64k_mib": 11510.57,
+    "peak_junction_c": 94.0
+  },
+  "files": {
+    "libggml-base.so.1.1.0": {
+      "bytes": 1000184,
+      "sha256": "9836eace08da3d26f4eea79771ed0bcae175f0b6ff724ea09c4d035f96d4d8dd"
+    },
+    "libggml-cpu.so.1.1.0": {
+      "bytes": 1479816,
+      "sha256": "5440120474c2aebee62f782e3ff88af609313cb65f500c3324196903c19b004b"
+    },
+    "libggml-vulkan.so.1.1.0": {
+      "bytes": 52025936,
+      "sha256": "1fbd9a6d6a03592b6a6639210c0a3f4998e02d84fe3d555fba7d75fa9c81c454"
+    },
+    "libggml.so.1.1.0": {
+      "bytes": 56208,
+      "sha256": "43b3b8844062e44020c2500d06d045223ba3de0c16ca75c8db04fa8c9595163e"
+    },
+    "libllama-bench-impl.so": {
+      "bytes": 490056,
+      "sha256": "3a130c1af8ae59bf1c5f7899802b82c0e4881ecef2e8a51e627bd8c9a6e83b3a"
+    },
+    "libllama-cli-impl.so": {
+      "bytes": 268744,
+      "sha256": "24eaf1c8d773a5cc9e7f0fb91a7cd11b5cf0a68fc1d81dba3da0764d1f3a328b"
+    },
+    "libllama-common.so.1.1.0": {
+      "bytes": 6932544,
+      "sha256": "33d16c386d3978f78dcaa1ed55905038eb08d6f3ff24bbd580dff54ce30922d1"
+    },
+    "libllama-perplexity-impl.so": {
+      "bytes": 164776,
+      "sha256": "73199899ecbd069e4ac0af78c1ff8f72e037957626138b62d114581ac26df391"
+    },
+    "libllama-server-impl.so": {
+      "bytes": 7690728,
+      "sha256": "6fd4c41a2abfec82694a48c1bfc46d5088e769d4acfb96247fbfce3636e0640b"
+    },
+    "libllama.so.1.1.0": {
+      "bytes": 6143416,
+      "sha256": "a2813c1428b3f5022944610fed984efe4b42157ea7016cd081b31b57f0830bac"
+    },
+    "libmtmd.so.1.1.0": {
+      "bytes": 3020248,
+      "sha256": "ef4d1be522bec24394a4c6f58b45ee0340521a0f631aaebed7af45d560c13674"
+    },
+    "llama-bench": {
+      "bytes": 17888,
+      "sha256": "f41571a2986ca5ed00cbf79a3e45a6a17516878eda96aad8958e0752063ccf45"
+    },
+    "llama-cli": {
+      "bytes": 1322512,
+      "sha256": "1e9f2d37b12923803ac88c314ea721319c80b35c4a92e37473a5e704c1704728"
+    },
+    "llama-perplexity": {
+      "bytes": 15968,
+      "sha256": "2db233c70716ee17eeb22f3bda7f2c57f05489982c5346dc6154ceb2d4527dc7"
+    },
+    "llama-server": {
+      "bytes": 30872,
+      "sha256": "4c2b58badbfb12d8040b498cb353de965c5acf680cdcd6d2523df06d71a0724b"
+    }
+  }
+}

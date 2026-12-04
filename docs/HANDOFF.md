@@ -20,6 +20,7 @@
   - [RC9 source handoff](../rc9-handoff/README.md) & [patches](../rc9-handoff/patches/) (`868a53440..ced1860b5`, `8 files changed, +780/-37`)
   - [RC9 qualification & cutover report](RC9-QUALIFICATION-2026-12-04.md)
   - [Sprint 6 (RC9) phased optimization plan & handoff](RC9-PHASED-SPRINT-PLAN-2026-12-04.md)
+  - [Sprint 7 (RC10) phased optimization plan & handoff](RC10-PHASED-SPRINT-PLAN-2026-12-04.md) — ready-to-execute Phase 0–6 plan covering **RC10a** (skinny-batch RDNA4 INT8 WMMA `BN=16` `mul_mmq_cm1` decode/verify `M=4..16` + conditional deeper adaptive MTP / width-2 branching) and **RC10b** (fused `gate+up+SwiGLU` `PTQ1_0` for `m=17408` + small-M F32 `alpha`/`beta` fix + RDNA4 `FLASH_ATTN_EXT` `D=256 q8_0` tuning + `-ub 1024` screen).
 
 ---
 

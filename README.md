@@ -20,6 +20,7 @@ Source provenance, qualification history, and optimization roadmap for **Ternary
 
 ## Repository Guide
 
+- **[Sprint 4 (RC7) phased optimization plan & handoff (2026-12-03)](docs/RC7-PHASED-SPRINT-PLAN-2026-12-03.md)** — next-sprint phased roadmap (Phase 0 Hermes/ubatch audit, Phase 1 `GLU+MUL` fusion, Phase 2 graph-level GDN replay cleanup, Phase 3 draft-loop GPU `ARGMAX`, conditional Phase 4 `61K` FlashAttention KV reuse, and Phase 5 clean qualification & promotion).
 - **[RC6 source handoff](rc6-handoff/README.md)** — incremental RC5.1→RC6 (`03-rc5.1-to-rc6-570f2387f.patch`) and cumulative RC4→RC6 (`rc4-to-rc6-570f2387f.patch`) patches, [checksum manifest](rc6-handoff/MANIFEST.sha256), portable [RC6 serving profiles](rc6-handoff/profiles/rc6_profiles.env), and [freeze manifest](rc6-handoff/profiles/rc6_freeze.json).
 - **[RC6 qualification & cutover report (2026-12-03)](docs/RC6-QUALIFICATION-2026-12-03.md)** — Sprint 3 engineering stack (`Q8_128` Hadamard INT8 WMMA + `h`-outer streaming + fused `CM1_ADD`), GFX1200 `750/750` op-audit, counterbalanced AB/BA tables vs. RC5.1 & RC4, `61K` needle, fidelity gates, retired Sprint 3 tracks, and live Hermes cutover verification.
 - **[RC5.1 source handoff](rc5.1-handoff/README.md)** & **[RC5.1 qualification report (2026-12-03)](docs/RC5_1-QUALIFICATION-2026-12-03.md)** — Sprint 1 (RC5) + Sprint 2 (RC5.1) provenance and immutable intermediate release.

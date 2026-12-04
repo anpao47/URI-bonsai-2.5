@@ -16,6 +16,7 @@
 - **Key RC6 records:**
   - [RC6 source handoff](../rc6-handoff/README.md) & [patches](../rc6-handoff/patches/) (`ab1b52a03..570f2387f`, `7 files changed, +206/-13`)
   - [RC6 qualification & cutover report](RC6-QUALIFICATION-2026-12-03.md)
+  - [Sprint 4 (RC7) phased optimization plan & handoff](RC7-PHASED-SPRINT-PLAN-2026-12-03.md) — ready-to-execute Phase 0–5 plan (`GLU+MUL` prefill fusion, graph-level GDN replay cleanup, draft-loop GPU `ARGMAX`, conditional `61K` FA incremental KV, and live Hermes trace/reasoning audit).
 
 ---
 

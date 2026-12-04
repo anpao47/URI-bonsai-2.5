@@ -1,5 +1,28 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## Sprint 6 qualified and promoted: RC9 (`ced1860b5`) — December 4, 2026
+
+**Sprint 6 (RC9a Decode + RC9b Prefill) executed, qualified, promoted, and cut over on December 4, 2026.** Clean source work (`exp/v6-rc9`) and a fresh, cache-disabled Ninja build (`build/v6-rc9-clean`, `[556/556]`, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).
+
+### Current Production & Source State
+- **Live Hermes release:** **RC9 (`ced1860b5663dacf8cc9a1d52fea92f5255ff158`, tree `c24decc6d6b42c78b231ab1e2488fa99ad69a6fd`)**, promoted as an immutable read-only release (`releases/rc9-vulkan-bonsai`) and verified against [rc9_freeze.json](../rc9-handoff/profiles/rc9_freeze.json) (15 SHA-256 verified files + unified `DVM2` nested draft vocab `draft_vocab_nested_128k.bin`).
+- **Live Hermes profile:** **`2×64K` concurrent slots (`-np 2 -c 131072`)**, **`--reasoning auto`** (`reasoning_effort: medium`), alias `bonsai-rc9`, `-b 2048 -ub 512`, `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1`, `--slot-prompt-similarity 0.2`, `--cache-ram 8192`, `LLAMA_MTP_ADAPTIVE=1`, `LLAMA_MTP_DRAFT_VOCAB_MAP=draft_vocab_nested_128k.bin`, steady-state VRAM `11,515 / 16,304 MiB` (`4,789 MiB` headroom).
+- **Headline measured gains (`RC9` vs. `RC8` / `Frozen RC4`, undefeated `4/0/0` & `2/0/0` sweeps on all 8 metrics):**
+  - `16K` cold prefill: `883.01 → 958.58 tok/s` (**`+8.51%`**, **`-1.41 s`** TTFT vs. RC8, `4/0/0`; **`+71.44%`**, **`-11.81 s`** vs. RC4, `2/0/0`).
+  - `61K` near-capacity (`60,387` tok): `710.35 → 756.73 tok/s` (`85.05 s → 79.84 s`, **`-5.21 s`** vs. RC8; **`-50.02 s`** vs. RC4; decode `62.88 → 64.32 tok/s`; exact SHA-256 `b4e3662fae33e853`).
+  - `2×64K` concurrent decode: `96.25 → 103.13 tok/s` (**`+7.03%`** vs. RC8, `4/0/0`; **`+26.16%`** vs. RC4, `2/0/0`).
+  - `short6_pp_gm` prefill: `365.26 → 382.34 tok/s` (**`+5.28%`** vs. RC8, `4/0/0`; **`+44.87%`** vs. RC4, `2/0/0`).
+  - `16K` cached decode / TTFT: `88.97 → 91.91 tok/s` (**`+3.58%`** vs. RC8, `4/0/0`; **`+30.23%`** vs. RC4, `2/0/0`), TTFT `393.1 → 380.5 ms` (**`-2.98%`** vs. RC8, `4/0/0`; **`-11.03%`** vs. RC4, `2/0/0`).
+  - `core5_gm` / `all6_gm` decode: `94.55 → 97.15 tok/s` (**`+2.64%`** vs. RC8, `4/0/0`; **`+12.19%`** vs. RC4, `2/0/0`) and `90.55 → 92.93 tok/s` (**`+2.46%`** vs. RC8, `4/0/0`; **`+13.40%`** vs. RC4, `2/0/0`).
+  - Fidelity & safety (10/10 gates): `450/450` GFX1200 op-audit (`5x_rep_diff = 0.000000`), `4/4` exact golden RC4 SHA-256 pairs (all 8 cases including `math_reasoning`), `TV = 0.0 / JSD = 0.0` (`30/30` exact seeds at `T = 0.8`), `20/20` valid JSON on `grammar_T08`, `3/3` exact `grammar_d5` (`107.03 tok/s`), `4/4` GDN rollback parity, `PPL = 11.0366 ± 0.4723` (`<= 11.067`), peak VRAM `11,517.73 MiB`, peak junction `96.0 °C`.
+- **Immutable rollback references:** **RC8 (`868a53440`)**, **RC7 (`78a6566ba`)**, **RC6 (`570f2387f`)**, **RC5.1 (`ab1b52a03`)**, and **Frozen RC4 (`086933edd`)** all remain untouched on disk alongside their freeze manifests and service backups (`run-model.rc8.bak`, `config.yaml.rc8.bak`).
+- **Key RC9 records:**
+  - [RC9 source handoff](../rc9-handoff/README.md) & [patches](../rc9-handoff/patches/) (`868a53440..ced1860b5`, `8 files changed, +780/-37`)
+  - [RC9 qualification & cutover report](RC9-QUALIFICATION-2026-12-04.md)
+  - [Sprint 6 (RC9) phased optimization plan & handoff](RC9-PHASED-SPRINT-PLAN-2026-12-04.md)
+
+---
+
 ## Sprint 5 qualified and promoted: RC8 (`868a53440`) — December 3, 2026
 
 **Sprint 5 (RC8a + RC8b) executed, qualified, promoted, and cut over on December 3, 2026.** Clean source work (`exp/v5-rc8`) and a fresh, cache-disabled Ninja build (`build/v5-rc8-clean`, `[556/556]`, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).

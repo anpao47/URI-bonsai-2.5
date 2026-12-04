@@ -1,0 +1,494 @@
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 708ede6bf..1e5aca4a6 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -621,6 +621,10 @@ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl) {
+     return gsmpl->chain;
+ }
+ 
++bool common_sampler_backend_sampling_enabled(const struct common_sampler * gsmpl) {
++    return gsmpl != nullptr && gsmpl->params.backend_sampling && gsmpl->grmr == nullptr && gsmpl->rbudget == nullptr;
++}
++
+ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx, bool grammar_first) {
+     llama_synchronize(ctx);
+ 
+@@ -634,10 +638,7 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+     auto & chain = gsmpl->chain;
+     auto & cur_p = gsmpl->cur_p; // initialized by set_logits
+ 
+-    gsmpl->set_logits(ctx, idx);
+-
+-    // Check if a backend sampler has already sampled a token in which case we
+-    // return that token id directly.
++    // Check if a backend sampler has already sampled a token (e.g. GPU ARGMAX) before touching raw logits.
+     {
+         id = llama_get_sampled_token_ith(ctx, idx);
+ 
+@@ -647,17 +648,25 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+             GGML_ASSERT(!gsmpl->grmr    && "using grammar in combination with backend sampling is not supported");
+             GGML_ASSERT(!gsmpl->rbudget && "using reasoning budget in combination with backend sampling is not supported");
+ 
+-            for (size_t i = 0; i < cur_p.size; ++i) {
+-                if (cur_p.data[i].id == id) {
+-                    cur_p.selected = i;
+-                    break;
++            if (llama_get_sampled_probs_ith(ctx, idx) != nullptr || llama_get_sampled_logits_ith(ctx, idx) != nullptr) {
++                gsmpl->set_logits(ctx, idx);
++                for (size_t i = 0; i < cur_p.size; ++i) {
++                    if (cur_p.data[i].id == id) {
++                        cur_p.selected = i;
++                        break;
++                    }
+                 }
++            } else {
++                gsmpl->cur.assign(1, llama_token_data{ id, 0.0f, 1.0f });
++                cur_p = { gsmpl->cur.data(), 1, 0, true };
+             }
+ 
+             return id;
+         }
+     }
+ 
++    gsmpl->set_logits(ctx, idx);
++
+     // apply reasoning budget first
+     llama_sampler_apply(rbudget, &cur_p);
+ 
+diff --git a/common/sampling.h b/common/sampling.h
+index f19bd27c4..03465aed2 100644
+--- a/common/sampling.h
++++ b/common/sampling.h
+@@ -54,6 +54,7 @@ void common_perf_print(const struct llama_context * ctx, const struct common_sam
+ 
+ // get the underlying llama_sampler_chain
+ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl);
++bool                   common_sampler_backend_sampling_enabled(const struct common_sampler * gsmpl);
+ 
+ // extended sampling implementation:
+ //
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index a87be6ad4..158a83f19 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -209,6 +209,16 @@ struct vk_op_fwht_signed_push_constants {
+     float scale;
+ };
+ 
++struct vk_op_fwht_signed_swiglu_push_constants {
++    uint32_t n_rows;
++    uint32_t src_offset;
++    uint32_t srcb_offset;
++    uint32_t signs_offset;
++    uint32_t signs_ne;
++    uint32_t dst_offset;
++    float scale;
++};
++
+ struct vk_op_dsv4_hc_comb_push_constants {
+     uint32_t n_tokens;
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 739d6e6f9..f47a62101 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -992,6 +992,7 @@ struct vk_device_struct {
+     vk_pipeline pipeline_cross_entropy_loss_f32, pipeline_cross_entropy_loss_f32_wg512;
+     vk_pipeline pipeline_cross_entropy_loss_back_f32, pipeline_cross_entropy_loss_back_f32_wg512;
+     vk_pipeline pipeline_fwht_signed_f32[num_fwht_pipelines];
++    vk_pipeline pipeline_fwht_signed_swiglu_f32[num_fwht_pipelines];
+     vk_pipeline pipeline_fwht_f32[num_fwht_pipelines];
+     vk_pipeline pipeline_fwht_f16[num_fwht_pipelines];
+     uint32_t    fwht_rows_per_wg[num_fwht_pipelines] = {};
+@@ -1381,6 +1382,7 @@ struct ggml_backend_vk_context {
+     bool fused_topk_moe_scale {};
+     // QSA indexer gather+add+top_k fused into one radix-select
+     bool fused_fwht_signed {};
++    bool fused_fwht_signed_swiglu {};
+     bool fused_topk_qsa {};
+     bool fused_hc_post_gate {};
+     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index c4d33ad17..26902a398 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4138,6 +4138,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                     ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_f32", fwht_f32_len, fwht_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
+                     ggml_vk_create_pipeline(device, device->pipeline_fwht_f16[idx], "fwht_f16", fwht_f16_len, fwht_f16_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
+                     ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_f32[idx], "fwht_signed_f32", fwht_signed_f32_len, fwht_signed_f32_data, "main", 3, sizeof(vk_op_fwht_signed_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
++                    ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_swiglu_f32[idx], "fwht_signed_swiglu_f32", fwht_signed_swiglu_f32_len, fwht_signed_swiglu_f32_data, "main", 4, sizeof(vk_op_fwht_signed_swiglu_push_constants), {1, 1, 1}, { device->subgroup_size, n, fwht_rows }, 1, true, true, device->subgroup_size);
+                     device->fwht_rows_per_wg[idx] = fwht_rows;
+                 }
+             } else {
+@@ -4150,9 +4151,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                     if (shmem_sg) {
+                         ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_shmem_sg_f32", fwht_shmem_sg_f32_len, fwht_shmem_sg_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1, true, true, device->subgroup_size);
+                         ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_f32[idx], "fwht_shmem_sg_signed_f32", fwht_shmem_sg_signed_f32_len, fwht_shmem_sg_signed_f32_data, "main", 3, sizeof(vk_op_fwht_signed_push_constants), {1, 1, 1}, { block_size, n, rows }, 1, true, true, device->subgroup_size);
++                        ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_swiglu_f32[idx], "fwht_shmem_sg_signed_swiglu_f32", fwht_shmem_sg_signed_swiglu_f32_len, fwht_shmem_sg_signed_swiglu_f32_data, "main", 4, sizeof(vk_op_fwht_signed_swiglu_push_constants), {1, 1, 1}, { block_size, n, rows }, 1, true, true, device->subgroup_size);
+                     } else {
+                         ggml_vk_create_pipeline(device, device->pipeline_fwht_f32[idx], "fwht_shmem_f32", fwht_shmem_f32_len, fwht_shmem_f32_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
+                         ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_f32[idx], "fwht_shmem_signed_f32", fwht_shmem_signed_f32_len, fwht_shmem_signed_f32_data, "main", 3, sizeof(vk_op_fwht_signed_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
++                        ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_swiglu_f32[idx], "fwht_shmem_signed_swiglu_f32", fwht_shmem_signed_swiglu_f32_len, fwht_shmem_signed_swiglu_f32_data, "main", 4, sizeof(vk_op_fwht_signed_swiglu_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
+                     }
+                     ggml_vk_create_pipeline(device, device->pipeline_fwht_f16[idx], "fwht_shmem_f16", fwht_shmem_f16_len, fwht_shmem_f16_data, "main", 2, sizeof(vk_op_fwht_push_constants), {1, 1, 1}, { block_size, n, rows }, 1);
+                     device->fwht_rows_per_wg[idx] = rows;
+@@ -8277,6 +8280,100 @@ static void ggml_vk_fwht_signed(ggml_backend_vk_context * ctx, vk_context& subct
+     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, d_buf, s_buf }, pc, { workgroups_x, 1, 1 });
+ }
+ 
++static bool ggml_vk_fuse_glu_mul_enabled() {
++    static const bool enabled = []() {
++        const char * env = getenv("GGML_VK_FUSE_GLU_MUL");
++        return !(env != nullptr && env[0] == '0' && env[1] == '\0');
++    }();
++    return enabled;
++}
++
++// GLU(SWIGLU split) -> MUL(signs) -> RESHAPE -> MUL_MAT(hadamard): compute SwiGLU and sign-flip
++// while FWHT loads its row, eliminating two full intermediate F32 activation round-trips.
++static bool ggml_vk_can_fuse_fwht_signed_swiglu(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    if (!ggml_vk_fuse_glu_mul_enabled()) {
++        return false;
++    }
++    if (!ggml_can_fuse_subgraph(cgraph, node_idx, { GGML_OP_GLU, GGML_OP_MUL, GGML_OP_RESHAPE, GGML_OP_MUL_MAT }, { node_idx + 3 })) {
++        return false;
++    }
++    if (!ggml_check_edges(cgraph, node_idx, { { 2, 0, 1 }, { 3, 1, 2 } })) {
++        return false;
++    }
++
++    const ggml_tensor * glu = cgraph->nodes[node_idx];
++    const ggml_tensor * mul = cgraph->nodes[node_idx + 1];
++    const ggml_tensor * mm  = cgraph->nodes[node_idx + 3];
++
++    if (ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || glu->src[1] == nullptr) {
++        return false;
++    }
++    if (ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_IS_HADAMARD) {
++        return false;
++    }
++    if (mul->src[0] != glu && mul->src[1] != glu) {
++        return false;
++    }
++
++    const ggml_tensor * signs = (mul->src[0] == glu) ? mul->src[1] : mul->src[0];
++    const ggml_tensor * a = glu->src[0];
++    const ggml_tensor * b = glu->src[1];
++
++    const int64_t n = mm->src[0]->ne[0];
++    const int idx = ggml_vk_fwht_pipeline_idx(n);
++    if (idx < 0 || ctx->device->pipeline_fwht_signed_swiglu_f32[idx] == nullptr) {
++        return false;
++    }
++
++    return signs->type == GGML_TYPE_F32 && signs->ne[1] == 1 && signs->ne[2] == 1 && signs->ne[3] == 1 &&
++        a->type == GGML_TYPE_F32 && b->type == GGML_TYPE_F32 &&
++        glu->type == GGML_TYPE_F32 && mul->type == GGML_TYPE_F32 && mm->type == GGML_TYPE_F32 &&
++        ggml_is_contiguous(a) && ggml_is_contiguous(b) && ggml_is_contiguous(signs) && ggml_is_contiguous(mm) &&
++        ggml_are_same_shape(a, glu) && ggml_are_same_shape(b, glu) &&
++        ggml_are_same_shape(glu, mul) && ggml_are_same_shape(mm->src[1], mm) &&
++        signs->ne[0] == glu->ne[0] && n > 0 && glu->ne[0] % n == 0;
++}
++
++static void ggml_vk_fwht_signed_swiglu(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    const ggml_tensor * glu = cgraph->nodes[node_idx];
++    const ggml_tensor * mul = cgraph->nodes[node_idx + 1];
++    const ggml_tensor * mm  = cgraph->nodes[node_idx + 3];
++
++    const bool swapped = (bool)glu->op_params[1];
++    const ggml_tensor * a     = swapped ? glu->src[1] : glu->src[0];
++    const ggml_tensor * b     = swapped ? glu->src[0] : glu->src[1];
++    const ggml_tensor * signs = (mul->src[0] == glu) ? mul->src[1] : mul->src[0];
++
++    const int64_t n = mm->src[0]->ne[0];
++    const int idx = ggml_vk_fwht_pipeline_idx(n);
++    vk_pipeline pipeline = ctx->device->pipeline_fwht_signed_swiglu_f32[idx];
++
++    const uint32_t rows_per_workgroup = ctx->device->fwht_rows_per_wg[idx];
++    GGML_ASSERT(rows_per_workgroup > 0);
++    const uint32_t n_rows = (uint32_t)(ggml_nelements(glu) / n);
++    const uint32_t max_workgroups_x = ctx->device->properties.limits.maxComputeWorkGroupCount[0];
++    const uint32_t workgroups_x = std::min(CEIL_DIV(n_rows, rows_per_workgroup), max_workgroups_x);
++    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
++
++    const vk_subbuffer a_buf = ggml_vk_tensor_subbuffer(ctx, a, true);
++    const vk_subbuffer b_buf = ggml_vk_tensor_subbuffer(ctx, b, true);
++    const vk_subbuffer s_buf = ggml_vk_tensor_subbuffer(ctx, signs, true);
++    const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, mm, true);
++
++    vk_op_fwht_signed_swiglu_push_constants pc = {
++        n_rows,
++        (uint32_t)(get_misalign_bytes(ctx, a)     / ggml_type_size(a->type)),
++        (uint32_t)(get_misalign_bytes(ctx, b)     / ggml_type_size(b->type)),
++        (uint32_t)(get_misalign_bytes(ctx, signs) / ggml_type_size(signs->type)),
++        (uint32_t)signs->ne[0],
++        (uint32_t)(get_misalign_bytes(ctx, mm)    / ggml_type_size(mm->type)),
++        1.0f / std::sqrt((float)n),
++    };
++
++    // descriptor bindings must follow the shader: 0 = a, 1 = dst, 2 = signs, 3 = b
++    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { a_buf, d_buf, s_buf, b_buf }, pc, { workgroups_x, 1, 1 });
++}
++
+ static uint32_t ggml_vk_nb_elem(const ggml_tensor * t, int i) {
+     return (uint32_t)(t->nb[i] / ggml_type_size(t->type));
+ }
+@@ -14004,6 +14101,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+         }
+         break;
+     case GGML_OP_GLU:
++        if (ctx->fused_fwht_signed_swiglu) {
++            ggml_vk_fwht_signed_swiglu(ctx, compute_ctx, cgraph, node_idx);
++            break;
++        }
+         switch (ggml_get_glu_op(node)) {
+         case GGML_GLU_OP_GEGLU:
+         case GGML_GLU_OP_REGLU:
+@@ -15927,6 +16028,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_topk_moe_mode = TOPK_MOE_COUNT;
+         ctx->fused_topk_moe_scale = false;
+         ctx->fused_fwht_signed = false;
++        ctx->fused_fwht_signed_swiglu = false;
+         ctx->fused_topk_qsa = false;
+         ctx->fused_hc_post_gate = false;
+         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+@@ -15937,6 +16039,14 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->num_additional_fused_ops = num_adds - 1;
+                 fusion_string = "MULTI_ADD";
+                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
++            } else if (ggml_vk_can_fuse_fwht_signed_swiglu(ctx, cgraph, i)) {
++                ctx->num_additional_fused_ops = 3;
++                ctx->fused_fwht_signed_swiglu = true;
++                fusion_string = "GLU_MUL_RESHAPE_MUL_MAT";
++                op_srcs_fused_elementwise[0] = true;
++                op_srcs_fused_elementwise[1] = true;
++                op_srcs_fused_elementwise[2] = false;
++                op_srcs_fused_elementwise[3] = false;
+             } else if (ggml_vk_can_fuse_fwht_signed(ctx, cgraph, i)) {
+                 ctx->num_additional_fused_ops = 2;
+                 ctx->fused_fwht_signed = true;
+@@ -16177,6 +16287,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_topk_moe_mode = TOPK_MOE_COUNT;
+                 ctx->fused_topk_moe_scale = false;
+                 ctx->fused_fwht_signed        = false;
++                ctx->fused_fwht_signed_swiglu = false;
+                 ctx->fused_topk_qsa = false;
+                 ctx->fused_hc_post_gate = false;
+                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+@@ -16451,6 +16562,29 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+             continue;
+         }
+ 
++        static const std::initializer_list<ggml_op> fwht_signed_swiglu_pattern = { GGML_OP_GLU, GGML_OP_MUL, GGML_OP_RESHAPE, GGML_OP_MUL_MAT };
++        static const std::initializer_list<ggml_op> fwht_signed_pattern        = { GGML_OP_MUL, GGML_OP_RESHAPE, GGML_OP_MUL_MAT };
++        auto const &match_fwht_signed_swiglu = [&](int start) -> bool {
++            return ggml_vk_fuse_glu_mul_enabled() &&
++                   match_pattern(fwht_signed_swiglu_pattern, start) &&
++                   ggml_vk_can_fuse_fwht_signed_swiglu(ctx, graph, start);
++        };
++        auto const &match_fwht_signed = [&](int start) -> bool {
++            return ggml_vk_fuse_glu_mul_enabled() &&
++                   match_pattern(fwht_signed_pattern, start) &&
++                   ggml_vk_can_fuse_fwht_signed(ctx, graph, start);
++        };
++        if (match_fwht_signed_swiglu(first_unused)) {
++            add_pattern_alloc_deps(fwht_signed_swiglu_pattern, first_unused + 3);
++            keep_pattern(fwht_signed_swiglu_pattern);
++            continue;
++        }
++        if (match_fwht_signed(first_unused)) {
++            add_pattern_alloc_deps(fwht_signed_pattern, first_unused + 2);
++            keep_pattern(fwht_signed_pattern);
++            continue;
++        }
++
+         // First, grab the next unused node.
+         current_set.push_back(first_unused);
+ 
+@@ -16490,7 +16624,9 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 match_pattern(rms_norm_mul_rope_view_set_rows_pattern, j) ||
+                 match_pattern(rms_norm_view_set_rows_pattern, j) ||
+                 match_pattern(rope_view_set_rows_pattern, j) ||
+-                match_pattern(hc_post_gate_pattern, j)) {
++                match_pattern(hc_post_gate_pattern, j) ||
++                match_fwht_signed_swiglu(j) ||
++                match_fwht_signed(j)) {
+                 continue;
+             }
+             bool ok = true;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp b/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
+index fed883cc4..16a7e0e33 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/fwht.comp
+@@ -20,6 +20,9 @@ layout(push_constant) uniform parameter
+ {
+     uint n_rows;
+     uint src_offset;
++#ifdef FWHT_SWIGLU
++    uint srcb_offset;
++#endif
+ #ifdef FWHT_SIGNED
+     uint signs_offset;
+     uint signs_ne;
+@@ -33,6 +36,9 @@ layout(binding = 1, std430) writeonly buffer D { float data_d[]; };
+ #ifdef FWHT_SIGNED
+ layout(binding = 2, std430) readonly buffer S { float data_s[]; };
+ #endif
++#ifdef FWHT_SWIGLU
++layout(binding = 3, std430) readonly buffer B { A_TYPE data_b[]; };
++#endif
+ 
+ const uint EL_W = N / BLOCK_SIZE;
+ 
+@@ -66,7 +72,17 @@ void main() {
+ 
+         [[unroll]]
+         for (uint i = 0; i < EL_W; ++i) {
+-#ifdef FWHT_SIGNED
++#ifdef FWHT_SWIGLU
++            if (row < n_rows) {
++                const uint elem_idx = row_offset + i * BLOCK_SIZE + tid;
++                const float ga = float(data_a[src_offset + elem_idx]);
++                const float up = float(data_b[srcb_offset + elem_idx]);
++                const float sw = (ga / (1.0f + exp(-ga))) * up;
++                reg[i] = sw * data_s[signs_offset + (row_offset % signs_ne) + i * BLOCK_SIZE + tid] * scale;
++            } else {
++                reg[i] = 0.0;
++            }
++#elif defined(FWHT_SIGNED)
+             reg[i] = row < n_rows ? float(data_a[src_offset + row_offset + i * BLOCK_SIZE + tid]) * data_s[signs_offset + (row_offset % signs_ne) + i * BLOCK_SIZE + tid] * scale : 0.0;
+ #else
+             reg[i] = row < n_rows ? float(data_a[src_offset + row_offset + i * BLOCK_SIZE + tid]) * scale : 0.0;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index cec21e5bf..8e365dba9 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1100,10 +1100,13 @@ void process_shaders() {
+     string_to_spv("cross_entropy_loss_back_f32", "cross_entropy_loss_back.comp", merge_maps(base_dict, {{"A_TYPE", "float"}, {"B_TYPE", "float"}, {"D_TYPE", "float"}}));
+     string_to_spv("fwht_f32", "fwht.comp", {{"A_TYPE", "float"}});
+     string_to_spv("fwht_signed_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SIGNED", "1"}});
++    string_to_spv("fwht_signed_swiglu_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SIGNED", "1"}, {"FWHT_SWIGLU", "1"}});
+     string_to_spv("fwht_shmem_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}});
+     string_to_spv("fwht_shmem_signed_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SIGNED", "1"}});
++    string_to_spv("fwht_shmem_signed_swiglu_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SIGNED", "1"}, {"FWHT_SWIGLU", "1"}});
+     string_to_spv("fwht_shmem_sg_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SHMEM_SUBGROUP", "1"}});
+     string_to_spv("fwht_shmem_sg_signed_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SHMEM_SUBGROUP", "1"}, {"FWHT_SIGNED", "1"}});
++    string_to_spv("fwht_shmem_sg_signed_swiglu_f32", "fwht.comp", {{"A_TYPE", "float"}, {"FWHT_SHMEM", "1"}, {"FWHT_SHMEM_SUBGROUP", "1"}, {"FWHT_SIGNED", "1"}, {"FWHT_SWIGLU", "1"}});
+     string_to_spv("fwht_f16", "fwht.comp", {{"A_TYPE", "float16_t"}});
+     string_to_spv("fwht_shmem_f16", "fwht.comp", {{"A_TYPE", "float16_t"}, {"FWHT_SHMEM", "1"}});
+     string_to_spv("count_equal_i32", "count_equal.comp", merge_maps(base_dict, {{"A_TYPE", "int"}, {"B_TYPE", "int"}, {"D_TYPE", "int"}}));
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 9d7a078bc..ccce28c3f 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1735,6 +1735,14 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+         sampler->iface->backend_apply &&
+         llama_sampler_chain_n(sampler) > 0;
+ 
++    auto invalidate_prev_graphs = [&]() {
++        synchronize();
++        gf_res_prev_active = nullptr;
++        for (auto & res : gf_res_prev) {
++            res->reset();
++        }
++    };
++
+     if (sampler && can_offload) {
+         auto * buft = ggml_backend_dev_buffer_type(model.dev_output());
+ 
+@@ -1742,7 +1750,12 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+ 
+         sampling.samplers[seq_id] = sampler;
+ 
+-        sched_need_reserve = true;
++        if (!sampling.backend_reserved || (int64_t) graph_max_nodes() > gf_res_reserve->get_max_nodes()) {
++            sampling.backend_reserved = true;
++            sched_need_reserve = true;
++        } else {
++            invalidate_prev_graphs();
++        }
+ 
+         return true;
+     }
+@@ -1751,17 +1764,16 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+         LLAMA_LOG_WARN("%s: sampler '%s' for seq_id = %d, cannot be offloaded to the backend\n", __func__, llama_sampler_name(sampler), seq_id);
+ 
+         if (sampling.samplers.count(seq_id) > 0) {
+-            sched_need_reserve = true;
++            sampling.samplers.erase(seq_id);
++            invalidate_prev_graphs();
+         }
+ 
+-        sampling.samplers.erase(seq_id);
+-
+         return false;
+     }
+ 
+     sampling.samplers.erase(seq_id);
+ 
+-    sched_need_reserve = true;
++    invalidate_prev_graphs();
+ 
+     return true;
+ }
+@@ -2921,9 +2933,14 @@ uint32_t llama_context::graph_max_nodes() const {
+     }
+ 
+     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
++    uint32_t sampler_nodes = 0;
+     for (const auto & [seq_id, sampler] : sampling.samplers) {
+-        res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
++        sampler_nodes += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
++    }
++    if (sampling.backend_reserved) {
++        sampler_nodes = std::max(sampler_nodes, 16u * cparams.n_seq_max * cparams.n_outputs_max_per_seq);
+     }
++    res += sampler_nodes;
+ 
+     if (cparams.training) {
+         res *= 4;
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 3b891910f..1852ee49c 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -368,6 +368,7 @@ private:
+     struct sampling_info {
+         // !samplers.empty() to check if any samplers are active
+         std::map<llama_seq_id, llama_sampler *> samplers;
++        bool backend_reserved = false;
+ 
+         buffer_view<float>       logits     = {nullptr, 0};
+         buffer_view<llama_token> sampled    = {nullptr, 0};
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 888b76014..e7e03c22d 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2275,6 +2275,17 @@ private:
+ 
+         // initialize samplers
+         if (task.need_sampling()) {
++            const bool need_pre_sample_logits = task.params.sampling.n_probs > 0 && !task.params.post_sampling_probs;
++
++            static const bool bonsai_gpu_argmax = []() {
++                const char * env = std::getenv("BONSAI_DRAFT_GPU_ARGMAX");
++                return !(env != nullptr && env[0] == '0' && env[1] == '\0');
++            }();
++            if (bonsai_gpu_argmax && spec && !need_pre_sample_logits && task.type != SERVER_TASK_TYPE_TTS &&
++                task.params.sampling.grammar.empty() && task.params.sampling.reasoning_budget_tokens < 0) {
++                task.params.sampling.backend_sampling = true;
++            }
++
+             try {
+                 slot.smpl.reset(common_sampler_init(model_tgt, task.params.sampling));
+             } catch (std::exception & e) {
+@@ -2283,9 +2294,7 @@ private:
+                 return false;
+             }
+ 
+-            const bool need_pre_sample_logits = task.params.sampling.n_probs > 0 && !task.params.post_sampling_probs;
+-
+-            bool use_backend_sampling = task.params.sampling.backend_sampling;
++            bool use_backend_sampling = common_sampler_backend_sampling_enabled(slot.smpl.get());
+ 
+             // TODO: getting pre sampling logits is not yet supported with backend sampling
+             use_backend_sampling &= !need_pre_sample_logits;

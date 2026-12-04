@@ -1,0 +1,105 @@
+{
+  "tag": "RC7",
+  "release_dir": "releases/rc7-vulkan-bonsai",
+  "commit": "78a6566ba0bd1f673e83c831fb9621fc99cfc31d",
+  "short_commit": "78a6566ba",
+  "tree": "0ce84705ec683c28e3500de6f4de3201e2e9e30f",
+  "parent_rc6_commit": "570f2387f688543ef109104893a62a28b3475568",
+  "parent_rc5_1_commit": "ab1b52a035d280565c27fda90f87068b198eca02",
+  "parent_rc5_commit": "76f7ba73fcb9b46aab99b4b8b3273a6ed146d04d",
+  "parent_rc4_commit": "086933edd",
+  "patch_vs_rc6": {
+    "path": "campaign_v4/04-rc6-to-rc7-78a6566ba.patch",
+    "bytes": 26051,
+    "sha256": "0aadd0dcc7ef72798f4b47a31b4b7c56aeb4a0141002c9b3fe5a3ba7a8c73ae2"
+  },
+  "patch_vs_rc4": {
+    "path": "campaign_v4/rc4-to-rc7-78a6566ba.patch",
+    "bytes": 93653,
+    "sha256": "8c3212bcdcf50f5295123dec7d97be6ec1bf7c74f722acaed42c0cf9d07a8600"
+  },
+  "included_optimizations": [
+    "All RC4 (086933edd), RC5 (76f7ba73f), RC5.1 (ab1b52a03), and RC6 (570f2387f) optimizations & fixes",
+    "73b2c45b6 (RC7 Phase 1, GGML_VK_FUSE_GLU_MUL=1 default): Fused GLU(SWIGLU split) + MUL(signs) + RESHAPE + MUL_MAT(hadamard) into fwht_signed_swiglu (64/64 FFN layers) + ggml_vk_graph_optimize protection for both fwht_signed_swiglu and fwht_signed (193/193 remaining Hadamards); bit-exact",
+    "78a6566ba (RC7 Phase 3, BONSAI_DRAFT_GPU_ARGMAX=1 default): Speculative target GPU-side sampling (GGML_OP_ARGMAX / GGML_OP_TOP_K on ctx_tgt, eliminating 5 MB/cycle target logit PCIe download & CPU scan while auto-falling back to CPU for grammar/reasoning_budget/n_probs/TTS) + llama_context::set_sampler reserve fast-path eliminating 18 ms/request scheduler re-reservation"
+  ],
+  "frozen_utc": "2026-12-04T02:21:44.318096+00:00",
+  "model_path": "models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf",
+  "model_sha256": "e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431",
+  "draft_vocab_files": {
+    "config/draft_vocab/draft_vocab_nested_128k.bin": {
+      "bytes": 524304,
+      "sha256": "85ec292ef69fe3379a4687fd05697a4c1778ed953d2a8395afdc558131ecf3d6"
+    }
+  },
+  "recommended_operating_points": {
+    "hermes_1x64k_default": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 1 -c 65536 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.2 --cache-ram 8192 --reasoning auto",
+    "hermes_2x64k_concurrent": "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json LLAMA_MTP_ADAPTIVE=1 LLAMA_MTP_DRAFT_VOCAB_MAP=config/draft_vocab/draft_vocab_nested_128k.bin ... -b 2048 -ub 512 -np 2 -c 131072 -ctk q8_0 -ctv q8_0 -fa on --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1 --slot-prompt-similarity 0.2 --cache-ram 8192 --reasoning auto"
+  },
+  "safe_rollback_hierarchy": [
+    "1. RC7 fused GLU+MUL+FWHT + speculative target GPU sampling + RC6 (78a6566ba, default)",
+    "2. RC7 with BONSAI_DRAFT_GPU_ARGMAX=0 (disables target GPU sampling; zero recompile)",
+    "3. RC7 with GGML_VK_FUSE_GLU_MUL=0 (disables fused GLU+MUL+FWHT and FWHT graph-opt protection; zero recompile)",
+    "4. Immutable RC6 (releases/rc6-vulkan-bonsai, commit 570f2387f, config/rc6_freeze.json)",
+    "5. Immutable RC5.1 (releases/rc5.1-vulkan-bonsai, commit ab1b52a03, config/rc5.1_freeze.json)",
+    "6. Immutable Frozen RC4 (releases/rc4-vulkan-bonsai, commit 086933edd, config/rc4_freeze.json)"
+  ],
+  "telemetry_qual": {
+    "peak_vram_2x64k_mib": 11510.57,
+    "peak_junction_c": 94.0
+  },
+  "files": {
+    "libggml-base.so.1.1.0": {
+      "bytes": 1000184,
+      "sha256": "455e963bee7a96137e3fe4c6ea66c687c61597ff51436cf33029c696d14ca50c"
+    },
+    "libggml-cpu.so.1.1.0": {
+      "bytes": 1683688,
+      "sha256": "da86064a95a169973e6b6239e0b8243b3cabe37c7fde32a3bec26a2bc3e45454"
+    },
+    "libggml-vulkan.so.1.1.0": {
+      "bytes": 51868328,
+      "sha256": "652ed4f671a5d9bad9993326b8d4bf04f33c0738c9f742f09587239fe81d6b8c"
+    },
+    "libggml.so.1.1.0": {
+      "bytes": 56208,
+      "sha256": "f3aba4b6aa90e6dc1dd352198f5ac7be9e604ec25703d3cc5a120e13353fbd3d"
+    },
+    "libllama-bench-impl.so": {
+      "bytes": 490056,
+      "sha256": "1d5ce478f57a89effc74de99c3ac4d6e421f57e89927e25ef764426d973d8d99"
+    },
+    "libllama-common.so.1.1.0": {
+      "bytes": 6932544,
+      "sha256": "b4b1085ac3698d5e918d5db285147ac60d8b40a42a660880fc6e6fc653903c50"
+    },
+    "libllama-perplexity-impl.so": {
+      "bytes": 164776,
+      "sha256": "2c101f811d6a1a5a4b4f7332fe87924bf73afacf04fa402d5b9481cd6210b680"
+    },
+    "libllama-server-impl.so": {
+      "bytes": 7690728,
+      "sha256": "e3047786c0bedf0bd86156be460bb26f5a19246f907af45b1276fa77173aff80"
+    },
+    "libllama.so.1.1.0": {
+      "bytes": 6143416,
+      "sha256": "881765345dd9e6bfdfd9407d6eaa87f8ea9d1158c5a083e00b4099f00a43728a"
+    },
+    "libmtmd.so.1.1.0": {
+      "bytes": 3020248,
+      "sha256": "96104cc1c55b41f61250f51942e71fcdd1227001fb9ffd88cbcef2c4697fcd83"
+    },
+    "llama-bench": {
+      "bytes": 17888,
+      "sha256": "acfa51289d5cb527ef364d15fb50d16d2e3e86ac0c9822e20b00541c21c88457"
+    },
+    "llama-perplexity": {
+      "bytes": 15968,
+      "sha256": "dbe878c39e3c1a67df31eb138145a7e161d79bae2b275c1f39723b4d52c08165"
+    },
+    "llama-server": {
+      "bytes": 30872,
+      "sha256": "86506c53379d6f7c5fc43565f6b1ed90407467185fe25023c6223701b488a525"
+    }
+  }
+}

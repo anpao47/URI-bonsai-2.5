@@ -1,5 +1,27 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## Sprint 4 qualified and promoted: RC7 (`78a6566ba`) — December 3, 2026
+
+**Sprint 4 executed, qualified, promoted, and cut over on December 3, 2026.** Clean source work (`exp/v4-rc7`) and a fresh, cache-disabled Ninja build (`build/v4-rc7-clean`, `[548/548]`, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).
+
+### Current Production & Source State
+- **Live Hermes release:** **RC7 (`78a6566ba0bd1f673e83c831fb9621fc99cfc31d`, tree `0ce84705ec683c28e3500de6f4de3201e2e9e30f`)**, promoted as an immutable read-only release (`releases/rc7-vulkan-bonsai`) and verified against [rc7_freeze.json](../rc7-handoff/profiles/rc7_freeze.json) (13 SHA-256 verified files + unified `DVM2` nested draft vocab `draft_vocab_nested_128k.bin`).
+- **Live Hermes profile:** **`2×64K` concurrent slots (`-np 2 -c 131072`)**, **`--reasoning auto`**, alias `bonsai-rc7`, `-b 2048 -ub 512`, `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1`, `--slot-prompt-similarity 0.2`, `--cache-ram 8192`, `LLAMA_MTP_ADAPTIVE=1`, `LLAMA_MTP_DRAFT_VOCAB_MAP=draft_vocab_nested_128k.bin`, steady-state VRAM `11,515 / 16,304 MiB` (`4,789 MiB` headroom).
+- **Headline measured gains (`RC7` vs. `RC6` / `Frozen RC4`, 4/0/0 & 2/0/0 undefeated sweeps):**
+  - `core5_gm` decode: `91.06 → 94.93 tok/s` (**`+4.24%`** vs. RC6; **`+8.76%`** vs. RC4).
+  - `all6_gm` decode: `87.27 → 90.92 tok/s` (**`+4.19%`** vs. RC6; **`+10.16%`** vs. RC4).
+  - `2×64K` concurrent decode: `92.26 → 95.19 tok/s` (**`+2.47%`** vs. RC6; **`+18.12%`** vs. RC4).
+  - `16K` cold prefill: `715.1 → 753.2 tok/s` (**`+5.29%`**, `-1.12 s` TTFT vs. RC6; **`+34.48%`**, `-7.25 s` vs. RC4).
+  - `16K` cached decode / TTFT: `86.44 → 89.44 tok/s` (**`+3.40%`** vs. RC6; **`+27.60%`** vs. RC4), TTFT `384.7 → 381.4 ms` (`-0.87%` vs. RC6; `-13.72%` vs. RC4).
+  - `61K` near-capacity (`60,387` tok): `595.6 → 622.0 tok/s` (`101.42 s → 97.12 s`, **`-4.30 s`** vs. RC6; **`-32.74 s`** vs. RC4; exact SHA-256 `b4e3662fae33e853`).
+  - Fidelity & safety: `450/450` GFX1200 op-audit (`5x_rep_diff = 0.000000`), `4/4` exact SHA-256 pairs vs. RC6, `TV = 0.0 / JSD = 0.0` (`30/30` exact seeds at `T = 0.8`), `20/20` valid JSON on `grammar_T08`, `4/4` GDN rollback parity, `PPL = 11.0366 ± 0.4723` (`<= 11.067`).
+- **Immutable rollback references:** **RC6 (`570f2387f`)**, **RC5.1 (`ab1b52a03`)**, and **Frozen RC4 (`086933edd`)** all remain untouched on disk alongside their freeze manifests and service backups (`run-model.rc6.bak`, `config.yaml.rc6.bak`).
+- **Key RC7 records:**
+  - [RC7 source handoff](../rc7-handoff/README.md) & [patches](../rc7-handoff/patches/) (`570f2387f..78a6566ba`, `10 files changed, +223/-19`)
+  - [RC7 qualification & cutover report](RC7-QUALIFICATION-2026-12-03.md)
+
+---
+
 ## Sprint 3 qualified and promoted: RC6 (`570f2387f`) — December 3, 2026
 
 **Sprint 3 executed, qualified, promoted, and cut over on December 3, 2026.** Clean source work (`exp/v3-sprint3`) and a fresh, cache-disabled Ninja build (`build/v3-rc6-clean`, `[548/548]`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).

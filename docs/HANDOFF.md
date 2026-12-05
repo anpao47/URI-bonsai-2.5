@@ -1,5 +1,29 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## Sprint 9 qualified and promoted: RC12 (`1b0c4351c`) — December 4, 2026
+
+**Sprint 9 (RC12a chunked `gqa_q_batch` `N <= 16` + short-context 2-slot `d=5` + skip exact duplicate 170 MiB GDN prompt checkpoint copy on cached turns) executed, qualified across both Legacy and Bench v2 suites, and promoted as an immutable release on December 4, 2026.** Clean source work (`exp/v9-rc12`, `2 files changed, +48/-7`) and a fresh, cache-disabled Ninja build (`build/v9-rc12-clean`, `[560/560]`, zero shader warnings, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).
+
+### Current Production & Source State
+- **Promoted release:** **RC12 (`1b0c4351ce4c1656796f1c5cda9ff8b6798c2ef6`, tree `124d459020dd196366f7bf7641523f5c155cc99c`)**, promoted as an immutable read-only release (`releases/rc12-vulkan-bonsai`) and verified against [rc12_freeze.json](../rc12-handoff/profiles/rc12_freeze.json) (15 SHA-256 verified files + unified `DVM2` nested draft vocab `draft_vocab_nested_128k.bin`).
+- **Live Hermes profile (staged with `.rc11.bak` backups):** **`2×64K` concurrent slots (`-np 2 -c 131072`)**, **`--reasoning auto`**, alias `bonsai-rc12`, `-b 2048 -ub 512`, `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-min 1`, `--slot-prompt-similarity 0.05`, `--cache-ram 8192`, `LLAMA_MTP_ADAPTIVE=1`, `LLAMA_MTP_DRAFT_VOCAB_MAP=draft_vocab_nested_128k.bin` (`run-model` 17/17 SHA-256 verification passed; awaiting host reboot to clear a post-qualification `amdgpu` `PSP resume failed (-62)` runtime-PM fault on `pci-0000:03:00.0`).
+- **Headline measured gains (`RC12` vs. `RC11` / `Frozen RC4`):**
+  - Legacy `2×64K` concurrent decode (4-pair AB/BA): `122.66 → 135.00 tok/s` (**`+10.06%`**, `4/0/0` vs. RC11; **`+65.37%`** vs. RC4, `2/0/0`).
+  - Legacy `16K` cached TTFT (4-pair AB/BA): `380.85 → 312.00 ms` (**`-18.21%`**, `4/0/0` vs. RC11; **`-27.97%`** vs. RC4, `2/0/0`).
+  - Bench v2 `16K` cached 256-tok TTFT (2-pair AB/BA): `381.80 → 312.50 ms` (**`-18.15%`** vs. RC11).
+  - Bench v2 `48K` cached 256-tok TTFT (2-pair AB/BA): `457.85 → 389.00 ms` (**`-15.04%`** vs. RC11).
+  - Bench v2 `2×64K 16K` concurrent decode (2-pair AB/BA): `72.81 → 74.58 tok/s` (**`+2.42%`** vs. RC11); Hermes 3-turn `--reasoning auto` wall `17.31 → 17.23 s` (`-0.48%`).
+  - Orthogonal prefill & decode neutral within noise: `61K` prefill `884.14 → 883.99` (`-0.02%`, `68.35 s`, exact SHA `b4e3662fae33e853`), Bench v2 `48K` cold prefill `-0.06%` & cached decode `+0.02%`, `16K` cold prefill `-0.07%` (`+85.70%` vs. RC4), `short6_pp_gm` `+0.11%` (`+44.46%` vs. RC4), `core5_gm` `-0.67%` (`+11.60%` vs. RC4).
+  - Fidelity & safety (11/11 gates): `450/450` GFX1200 op-audit (`5x_rep_diff = 0.000000`), `4/4` exact golden RC4 SHA-256 pairs, `TV = 0.0 / JSD = 0.0` (`30/30` exact seeds at `T = 0.8`), `20/20` valid `grammar_T08`, `3/3` bit-exact `grammar_d5` (`108.35 tok/s`), **`4/4` and `8/8` bit-exact GDN rollback parity**, `PPL = 11.0366 ± 0.4723` (`<= 11.067`), peak `2×64K` VRAM `11,477.06 MiB` legacy / `11,753.47 MiB` Bench v2, peak junction `94.0 °C`.
+- **Killed/reverted & skipped Sprint 9 tracks:** Phase 2a defer `ctx_dft` `process()` (`< +0.25%` 16K/48K, `-2.82%` 2×64K; killed/reverted), Phase 3 `-ctv q4_0` (`-18.7%..-40.6%` prefill) & `FAST_Q8_DEC` / `FA_SCALAR MMQ` / `SHMEM_STAGING=1` / Wave32 decode FA (`+1.7%..+351%` slower; killed/reverted), Phase 4a `NO_CM_M1` chunked `bf16` CM1 GDN (`+18.9%..+161.3%` slower at `M=512`; killed/reverted), Phase 4b `V` pre-transpose (`<= +0.77%` Amdahl ceiling; skipped), Phase 5 2-branch MTP tree (48-layer recurrent GDN has no tree mask; `n_seqs=2` + `48K N=6` cliff yields `~-15%`; skipped).
+- **Immutable rollback references:** **RC11 (`bfcac5ab5`)**, **RC10 (`dcc1bfd7c`)**, **RC9 (`ced1860b5`)**, **RC8 (`868a53440`)**, **RC7 (`78a6566ba`)**, **RC6 (`570f2387f`)**, **RC5.1 (`ab1b52a03`)**, and **Frozen RC4 (`086933edd`)** all remain untouched on disk alongside their freeze manifests and service backups (`run-model.rc11.bak`, `config.yaml.rc11.bak`).
+- **Key RC12 records:**
+  - [RC12 source handoff](../rc12-handoff/README.md) & [patches](../rc12-handoff/patches/) (`bfcac5ab5..1b0c4351c`, `2 files changed, +48/-7`)
+  - [RC12 qualification & promotion report](RC12-QUALIFICATION-2026-12-04.md)
+  - [Sprint 9 (RC12) phased optimization plan & handoff](RC12-PHASED-SPRINT-PLAN-2026-12-04.md)
+
+---
+
 ## Sprint 8 qualified and promoted: RC11 (`bfcac5ab5`) — December 4, 2026
 
 **Sprint 8 (RC11b RDNA4 Wave32 INT8 `Q×K^T` FlashAttention V2 + RC11c `--slot-prompt-similarity 0.05`) executed, qualified across both Legacy and Bench v2 suites, promoted, and cut over on December 4, 2026.** Clean source work (`exp/v8-rc11`) and a fresh, cache-disabled Ninja build (`build/v8-rc11-clean`, `[560/560]`, zero shader warnings, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).

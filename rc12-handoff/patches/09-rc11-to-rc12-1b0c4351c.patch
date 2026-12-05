@@ -1,0 +1,122 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 5963e6de9..7ed756688 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -9965,8 +9965,13 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     vk_fa_tuning_params tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, 32, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
+     const uint32_t max_gqa = std::min(tuning_params.block_rows, 32u);
+ 
++    static const bool fa_gqa_n16 = []() {
++        const char * e = std::getenv("GGML_VK_FA_GQA_N16");
++        return !e || (e[0] && e[0] != '0');
++    }();
++    const uint32_t max_gqa_n = fa_gqa_n16 ? 16u : 8u;
+     uint32_t gqa_q_batch = 1;
+-    if (N <= 8 && qk_ratio > 1 && qk_ratio <= max_gqa &&
++    if (N <= max_gqa_n && qk_ratio > 1 && qk_ratio <= max_gqa &&
+         qk_ratio * nek2 == neq2 && nek2 == nev2 && nem2 <= 1) {
+         // grouped query attention - make the N dimension equal to gqa_ratio, reduce
+         // workgroups proportionally in y dimension. The shader will detect gqa_ratio > 1
+@@ -9975,12 +9980,12 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+         // Multi-query GQA batching for speculative verification (M=2..16):
+         // Pack up to floor(32 / qk_ratio) query tokens x gqa_ratio heads per Br=16/32 coopmat1 tile.
+         // For N*qk_ratio > 32 (e.g., N=6..16 with GQA 6:1), chunk across ceil(N / max_q_batch) workgroups
+-        // instead of collapsing to gqa_q_batch=1 (cuts 61K/16K v6..v12 KV cache traffic 3x-5x!).
++        // instead of collapsing to gqa_q_batch=1 (cuts 61K/16K v6..v16 KV cache traffic 3x-5x!).
+         static const bool fa_rdna4_d256_mq = []() {
+             const char * e = std::getenv("GGML_VK_FA_RDNA4_D256");
+             return !e || (e[0] && e[0] != '0');
+         }();
+-        const uint32_t max_q_batch = (fa_rdna4_d256_mq && KV >= 4096u && qk_ratio > 0) ? (32u / qk_ratio) : 0u;
++        const uint32_t max_q_batch = (fa_rdna4_d256_mq && (KV >= 4096u || (fa_gqa_n16 && N > 8u)) && qk_ratio > 0) ? (32u / qk_ratio) : 0u;
+         if (N >= 2 &&
+             tuning_params.path == FA_COOPMAT1 &&
+             (!mask || nem1 >= N) &&
+@@ -10110,7 +10115,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     }
+ 
+     // Only use mask opt when the mask is fairly large. This hasn't been tuned extensively.
+-    bool use_mask_opt = mask && !use_sparse && nem1 >= 32 && nem0 * nem1 > 32768 && nem0 >= tuning_params.block_cols * 16
++    bool use_mask_opt = mask && !use_sparse && gqa_q_batch == 1 && nem1 >= 32 && nem0 * nem1 > 32768 && nem0 >= tuning_params.block_cols * 16
+                         && (ctx->device->architecture != vk_device_architecture::AMD_GCN || HSK > 256 || HSV > 256);
+     const ggml_type k_type_pipe = (use_fa_q8k_v2 && tuning_params.flip) ? GGML_TYPE_Q8_0 : k_type_eff;
+     vk_fa_pipeline_state fa_pipeline_state = get_fa_pipeline_state(ctx->device, tuning_params, HSK, HSV, aligned, f32acc,
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index cbf59b9db..d61ae818c 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -793,7 +793,23 @@ struct server_slot {
+                     cap = (my_sc < 0.35f) ? 0 : 1;
+                 }
+             }
+-            d = std::min(d, cap);
++            static const bool fa_gqa_n16_en = []() {
++                const char * e = std::getenv("GGML_VK_FA_GQA_N16");
++                return !e || (e[0] && e[0] != '0');
++            }();
++            static const bool conc_cap_explicit = std::getenv("LLAMA_MTP_ADAPTIVE_CONC_CAP") != nullptr;
++            // RC12a Phase 1: With GGML_VK_FA_GQA_N16=1, short/medium-context 2-slot decode (n_past < 8192)
++            // gains +5.9% at d=5 (M=12) while >=8K stays at d=3 (M=8 MMVQ CG=8 sweet spot).
++            const int eff_cap = (!conc_cap_explicit && fa_gqa_n16_en && n_past < 8192) ? std::max(cap, 5) : cap;
++            if (amode == 0 && n_past < 8192 && (!task || task->params.sampling.temp < 0.5f) &&
++                eff_cap > d && spec_ema_acc >= 0.55f) {
++                d = eff_cap;
++            } else if (conc_cap_explicit && amode == 0 && n_past < 32768 && (!task || task->params.sampling.temp < 0.5f) &&
++                       cap > d && spec_ema_acc >= 0.60f) {
++                d = cap;
++            } else {
++                d = std::min(d, cap);
++            }
+         } else if (n_active_gen >= 3) {
+             d = std::min(d, 3);
+         }
+@@ -2982,20 +2998,29 @@ private:
+             slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
+         }
+ 
++        static const bool fast_spec_en = []() {
++            const char * e = std::getenv("LLAMA_MTP_FAST_SPEC");
++            return !e || (e[0] && e[0] != '0');
++        }();
++        std::shared_ptr<common_prompt_checkpoint> ckpt;
+         // replace an existing checkpoint at the same n_tokens instead of appending a duplicate
+         {
+             const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
+             for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ) {
+                 if ((*it)->n_tokens == n_tokens_new) {
+                     SLT_TRC(slot, "superseding context checkpoint at n_tokens = %" PRId64 "\n", (*it)->n_tokens);
++                    if (fast_spec_en && !ckpt && it->use_count() == 1) {
++                        ckpt = std::const_pointer_cast<common_prompt_checkpoint>(std::move(*it));
++                    }
+                     it = slot.prompt.checkpoints.erase(it);
+                 } else {
+                     ++it;
+                 }
+             }
+         }
+-
+-        auto ckpt = std::make_shared<common_prompt_checkpoint>();
++        if (!ckpt) {
++            ckpt = std::make_shared<common_prompt_checkpoint>();
++        }
+         auto & cur = *ckpt;
+ 
+         cur.id_task = id_task;
+@@ -4823,6 +4848,17 @@ private:
+                             slot.prompt.checkpoints.empty() ||
+                             is_last_user_message || near_prompt_end ||
+                             n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
++                    {
++                        static const bool fast_spec_en = []() {
++                            const char * e = std::getenv("LLAMA_MTP_FAST_SPEC");
++                            return !e || (e[0] && e[0] != '0');
++                        }();
++                        if (fast_spec_en && do_checkpoint && !slot.prompt.checkpoints.empty() &&
++                            slot.prompt.checkpoints.back()->pos_max == pos_max &&
++                            slot.prompt.checkpoints.back()->n_tokens == n_tokens_start) {
++                            do_checkpoint = false;
++                        }
++                    }
+                     SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
+ 
+                     // note: we create the checkpoint before calling llama_decode(), so the current batch is not

@@ -102,8 +102,8 @@ Strict adherence to Phase 0 micro-profiling and kill gates kept RC12 lean and re
 
 ---
 
-## 5. Live Cutover Status
+## 5. Live Cutover Verification
 
 - Immutable release promoted to `releases/rc12-vulkan-bonsai` (`chmod -R a-w`) with freeze manifest `config/rc12_freeze.json` (`chmod 0444`).
-- Live Hermes launcher (`run-model`) and `config.yaml` backed up (`run-model.rc11.bak`, `config.yaml.rc11.bak`) and updated to `releases/rc12-vulkan-bonsai` / `bonsai-rc12` / `config/rc12_freeze.json` / `1b0c4351c` (17/17 file SHA-256 verification passed).
-- During the post-qualification service handoff, the host `amdgpu` kernel driver encountered a runtime-PM resume timeout (`PSP resume failed (-62)`) on `pci-0000:03:00.0`, putting the discrete GPU into `runtime_status=error`; a host reboot will bring `hermes-inference-model.service` directly onto verified `bonsai-rc12` on the RX 9060 XT.
+- Live Hermes launcher (`run-model`) and `config.yaml` backed up (`run-model.rc11.bak`, `config.yaml.rc11.bak`) and cut over to `releases/rc12-vulkan-bonsai` / `bonsai-rc12` / `config/rc12_freeze.json` / `1b0c4351c` (`17/17` file SHA-256 verification passed).
+- Verified live on RX 9060 XT (`card1` `runtime_status=active`, steady-state VRAM `11,481 / 16,304 MiB`, `4,823 MiB` headroom): all 3 Hermes user services `active (running)`, `/health` `ok`, `/props` reporting `bonsai-rc12` / `total_slots: 2` / `n_ctx: 65536`, and all live smoke checks (`--reasoning auto`, `enable_thinking: false`, strict JSON schema) passed.

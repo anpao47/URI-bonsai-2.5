@@ -43,6 +43,7 @@ Full dual-mode (`enable_thinking: false` vs. `--reasoning auto`) evaluation acro
 
 ## Repository Guide
 
+- **[RC12 reasoning-budget tuning & Hermes dual-mode routing plan (2026-12-07)](docs/RC12-REASONING-BUDGET-ROUTING-PLAN-2026-12-07.md)** — next-phase zero-downtime sweep of RC12's native `reasoning_budget_tokens` / `--reasoning-budget` graceful `</think>` closure across `HumanEval+`, `MBPP+`, `GPQA-Diamond`, `MMLU-Pro` (`law` + STEM), and `BFCL v3`, followed by live Hermes safety-net and dual-mode routing cutover.
 - **[RC12 standardized benchmark & model comparison report (2026-12-05)](docs/RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md)** — complete dual-mode (`nothink` vs. `--reasoning auto`) results across `IFEval`, `GSM8K`, `MATH-500`, `HumanEval+`, `MBPP+`, `GPQA-Diamond`, `MMLU-Pro`, `BFCL v3`, `RULER 8K–48K`, canonical `llama-bench`, and full `WikiText-2` test perplexity, plus Thinking vs. Non-Thinking Pareto routing policy and web-verified comparisons against published open/closed models.
 - **[RC12 standardized benchmark & model comparison plan (2026-12-04)](docs/RC12-STANDARDIZED-EVAL-PLAN-2026-12-04.md)** — execution protocol for the Phase 0–7 benchmark suite.
 - **[RC12 source handoff](rc12-handoff/README.md)** — incremental RC11→RC12 (`09-rc11-to-rc12-1b0c4351c.patch`, `+48/-7`) and cumulative RC4→RC12 (`rc4-to-rc12-1b0c4351c.patch`) patches, [checksum manifest](rc12-handoff/MANIFEST.sha256), portable [RC12 serving profiles](rc12-handoff/profiles/rc12_profiles.env), and [freeze manifest](rc12-handoff/profiles/rc12_freeze.json).

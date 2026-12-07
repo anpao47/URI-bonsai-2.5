@@ -9,6 +9,7 @@
 - **Knowledge & Agentic Tools:** `MMLU-Pro` stratified `1,400` `68.79%` (`nothink`) / `68.64%` (`think`, `+5..+10 pp` on STEM vs `-30 pp` on `law`); `GPQA-Diamond` `47.98%` (`nothink_concise`) / `40.91%` (`think`, `97.6%` completed-only); `BFCL v3` live `--jinja` `90.81%` AST / `85.83%` irrelevance (`nothink`) vs `90.94%` AST (`92.50%` parallel, `+5.0 pp`) / `80.00%` irrelevance (`think`).
 - **Long Context (`RULER` `8K → 48K`, `nothink`):** `98.40%` (8K) → `97.62%` (16K) → `97.80%` (32K) → `96.68%` (48K) (`100%` NIAH+VT at `48K`; `think` lifts `48K qa_squad` `88% → 96%`).
 - **Canonical Hardware & PPL (Phase 6):** `llama-bench` raw `pp512 = 1,147.8`, `pp2048 = 1,136.8`, `tg128 = 38.70 tok/s` (`d=0`) → `29.52 tok/s` (`d=49,152`); full WikiText-2 test PPL (`q8_0` KV) `12.0800 ± 0.0969` (`c=512`, 580 chunks) and `12.3285 ± 0.1022` (`c=2048`, 145 chunks).
+- **Next planned follow-up:** [RC12 reasoning-budget tuning & Hermes dual-mode routing plan (2026-12-07)](RC12-REASONING-BUDGET-ROUTING-PLAN-2026-12-07.md) — zero-downtime sweep of native per-request `reasoning_budget_tokens` (`HumanEval+`, `MBPP+`, `GPQA-Diamond`, `MMLU-Pro` bifurcation slice, `BFCL v3` `parallel`/`irrelevance`) and live Hermes server-wide `--reasoning-budget` safety-net + dual-mode routing cutover.
 
 ---
 

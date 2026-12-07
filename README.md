@@ -23,9 +23,28 @@ Source provenance, qualification history, and optimization roadmap for **Ternary
 | `core5_gm` / `all6_gm` decode (tok/s) | 87.41 / 82.66 | 98.28 / 93.88 | 98.41 / 93.98 | **97.77 / 93.47** | -0.67% / -0.58% | **+11.60% / +12.87%** (`2/0/0`) |
 | Perplexity (`c=512`, 20 chunks, `q8_0` KV) | 11.0670 ± 0.4743 | 11.0366 ± 0.4723 | 11.0366 ± 0.4723 | **11.0366 ± 0.4723** | +0.0000 (identical) | **-0.0304** (passes `<= 11.067`) |
 
+### Standardized Capability, Long-Context, & Hardware Benchmarks — RC12 (`1b0c4351c`, December 5, 2026)
+
+Full dual-mode (`enable_thinking: false` vs. `--reasoning auto`) evaluation across `14,461` API items (`49.74M` tokens) plus canonical `llama-bench` and full WikiText-2 test `llama-perplexity` — see **[RC12 Standardized Benchmark & Model Comparison Report](docs/RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md)**:
+
+| Benchmark | `nothink` (`enable_thinking: false`) | `think` (`--reasoning auto`) | Headline Note (`6.22 GB`, `1.75 bpw`) |
+|---|---:|---:|---|
+| **HumanEval / HumanEval+** (`n=164`, EvalPlus) | **95.73% / 91.46%** | 83.54% / 82.32% (`97.1%` non-trunc) | Beats `Llama-3.3-70B` / `GPT-4o-mini` at `143 tok/s` agg |
+| **MBPP / MBPP+** (`n=378`, EvalPlus) | **89.68% / 77.25%** | 76.72% / 70.37% (`90.5%` non-trunc) | `nothink` `10.3×` faster at `4K` budget (`122 tok/s` agg) |
+| **GSM8K** (`n=1,319`, 0-shot) | 93.71% | **94.16%** | `+0.45 pp` for `1.56×` tokens |
+| **MATH-500** (`n=500`, symbolic) | 83.80% (L5 `62.69%`) | **91.00%** (L5 **`80.60%`**) | **`+7.20 pp`** overall, **`+17.91 pp`** on Level 5 |
+| **IFEval** (`n=541`, prompt / inst strict) | 78.74% / **85.01%** | **80.04%** / 81.41% (`80.22%` `T=0.6`) | `95.0%` non-trunc `think`; `nothink` uses `5.0×` fewer tok |
+| **MMLU-Pro** (stratified `1,400`, 14 cats) | **68.79%** `[66.3, 71.2]` | 68.64% (`89.7%` non-trunc) | Matches `Qwen2.5-32B` / `Llama-3.3-70B`; `think` `+5..+10 pp` STEM |
+| **GPQA-Diamond** (`n=198`, 4-MCQ) | **47.98%** concise (`10.6%` verb `1K`) | 40.91% (**`97.6%`** non-trunc) | `58.1%` of PhD items exceed `8K` budget (`2.0%` loops) |
+| **BFCL v3** (`n=1,240`, live `--jinja` tools) | **90.81%** AST / **85.83%** irrel | **90.94%** AST (`92.5%` parallel) | `nothink` `90.65%` 5-cat micro at `3.67 s/call` |
+| **RULER Long-Context** (`8K → 48K`, 8 tasks) | **98.40% → 97.62% → 97.80% → 96.68%** | 73.5% (16K) / 71.5% (48K; **96% QA**) | Only `-1.72 pp` across `8K → 48K`; `100%` NIAH+VT at `48K` |
+| **Canonical `llama-bench`** (raw, no MTP) | `pp512: 1,147.8` / `tg128: 38.70` (`d=0`) | `tg128: 29.52 tok/s` (`d=49,152`) | Live MTP yields `2.53×–3.49×` speedup (`97.8–135.0 tok/s`) |
+| **Full WikiText-2 Test PPL** (`q8_0` KV) | **`12.0800 ± 0.0969`** (`c=512`, 580 chunks) | **`12.3285 ± 0.1022`** (`c=2048`, 145 chunks) | `~0.83 bpb` on `248K` vocab; zero `1.75 bpw` collapse |
+
 ## Repository Guide
 
-- **[RC12 standardized benchmark & model comparison plan (2026-12-04)](docs/RC12-STANDARDIZED-EVAL-PLAN-2026-12-04.md)** — next-phase dual-mode (`enable_thinking: false` vs. `--reasoning auto`) standardized evaluation plan (`IFEval`, `GSM8K`, `MATH-500`, `HumanEval+`, `MBPP+`, `GPQA-Diamond`, `MMLU-Pro`, `BFCL v3`, `RULER 8K–48K`, canonical `llama-bench`, and full `WikiText-2` test perplexity) for apples-to-apples comparisons against published open/closed model tables.
+- **[RC12 standardized benchmark & model comparison report (2026-12-05)](docs/RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md)** — complete dual-mode (`nothink` vs. `--reasoning auto`) results across `IFEval`, `GSM8K`, `MATH-500`, `HumanEval+`, `MBPP+`, `GPQA-Diamond`, `MMLU-Pro`, `BFCL v3`, `RULER 8K–48K`, canonical `llama-bench`, and full `WikiText-2` test perplexity, plus Thinking vs. Non-Thinking Pareto routing policy and web-verified comparisons against published open/closed models.
+- **[RC12 standardized benchmark & model comparison plan (2026-12-04)](docs/RC12-STANDARDIZED-EVAL-PLAN-2026-12-04.md)** — execution protocol for the Phase 0–7 benchmark suite.
 - **[RC12 source handoff](rc12-handoff/README.md)** — incremental RC11→RC12 (`09-rc11-to-rc12-1b0c4351c.patch`, `+48/-7`) and cumulative RC4→RC12 (`rc4-to-rc12-1b0c4351c.patch`) patches, [checksum manifest](rc12-handoff/MANIFEST.sha256), portable [RC12 serving profiles](rc12-handoff/profiles/rc12_profiles.env), and [freeze manifest](rc12-handoff/profiles/rc12_freeze.json).
 - **[RC12 qualification & promotion report (2026-12-04)](docs/RC12-QUALIFICATION-2026-12-04.md)** — Sprint 9 engineering stack (RC12a chunked `gqa_q_batch` `N <= 16` + short-context 2-slot `d=5` + skip duplicate 170 MiB GDN prompt checkpoint on cached turns), 450/450 GFX1200 op audit, dual-suite AB/BA tables (Legacy + Bench v2), `61K` & `48K` needle/SHA parity, 4/4 & 8/8 GDN rollback parity, fidelity gates, and retired/skipped tracks.
 - **[Sprint 9 (RC12) phased optimization plan & handoff (2026-12-04)](docs/RC12-PHASED-SPRINT-PLAN-2026-12-04.md)** — profiler-grounded Phase 0–6 plan executed to produce RC12.

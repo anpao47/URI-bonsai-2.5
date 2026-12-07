@@ -1,5 +1,17 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## RC12 Standardized Benchmark Suite Completed — December 5, 2026
+
+**Full Phase 0–7 dual-mode (`enable_thinking: false` vs. `--reasoning auto`) standardized evaluation and comparative analysis completed on live immutable RC12 (`1b0c4351c`, `bonsai-rc12`, RX 9060 XT `gfx1200`).** Across `14,461` evaluated API items (`49.74M` tokens) plus a single `13.5`-minute back-to-back Phase 6 GPU window for canonical `llama-bench` and full WikiText-2 test `llama-perplexity`, live Hermes remained untouched during Phases 0–5 and restored cleanly post-Phase 6 (`active`, `11,481 MiB` VRAM on `card1`, `/health` `ok`). Full results, Thinking vs. Non-Thinking Pareto routing rules, and web-verified published model comparisons are documented in [RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md](RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md):
+
+- **Coding (EvalPlus, `nothink`):** `HumanEval 95.73% / HumanEval+ 91.46%` (`143.0 tok/s` agg), `MBPP 89.68% / MBPP+ 77.25%` (`122.4 tok/s` agg); `think` hits `97.1%` HE+ / `90.5%` MBPP+ on completed items but `15–22%` overflow `4096` tokens.
+- **Math & Instruction Following:** `GSM8K 93.71% → 94.16%`, `MATH-500 83.80% → 91.00%` (Level 5 `62.69% → 80.60%`, `+17.91 pp`), `IFEval 78.74% → 80.04%` strict (`85.01%` inst-strict in `nothink`).
+- **Knowledge & Agentic Tools:** `MMLU-Pro` stratified `1,400` `68.79%` (`nothink`) / `68.64%` (`think`, `+5..+10 pp` on STEM vs `-30 pp` on `law`); `GPQA-Diamond` `47.98%` (`nothink_concise`) / `40.91%` (`think`, `97.6%` completed-only); `BFCL v3` live `--jinja` `90.81%` AST / `85.83%` irrelevance (`nothink`) vs `90.94%` AST (`92.50%` parallel, `+5.0 pp`) / `80.00%` irrelevance (`think`).
+- **Long Context (`RULER` `8K → 48K`, `nothink`):** `98.40%` (8K) → `97.62%` (16K) → `97.80%` (32K) → `96.68%` (48K) (`100%` NIAH+VT at `48K`; `think` lifts `48K qa_squad` `88% → 96%`).
+- **Canonical Hardware & PPL (Phase 6):** `llama-bench` raw `pp512 = 1,147.8`, `pp2048 = 1,136.8`, `tg128 = 38.70 tok/s` (`d=0`) → `29.52 tok/s` (`d=49,152`); full WikiText-2 test PPL (`q8_0` KV) `12.0800 ± 0.0969` (`c=512`, 580 chunks) and `12.3285 ± 0.1022` (`c=2048`, 145 chunks).
+
+---
+
 ## Sprint 9 qualified and promoted: RC12 (`1b0c4351c`) — December 4, 2026
 
 **Sprint 9 (RC12a chunked `gqa_q_batch` `N <= 16` + short-context 2-slot `d=5` + skip exact duplicate 170 MiB GDN prompt checkpoint copy on cached turns) executed, qualified across both Legacy and Bench v2 suites, and promoted as an immutable release on December 4, 2026.** Clean source work (`exp/v9-rc12`, `2 files changed, +48/-7`) and a fresh, cache-disabled Ninja build (`build/v9-rc12-clean`, `[560/560]`, zero shader warnings, `GGML_CCACHE=OFF`, Vulkan SDK `glslc`) were executed in `neon-bonsai-lab`, verified via SHA-256 transfer to URI, and qualified on the RX 9060 XT (`gfx1200`, RADV).

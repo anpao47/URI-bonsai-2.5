@@ -1,5 +1,17 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## RC12 Reasoning-Budget Tuning & Live Hermes Dual-Mode Routing Cutover Completed — December 8, 2026
+
+**Phases 0–4 of the native `<think>` reasoning-budget tuning and live Hermes dual-mode routing cutover completed on immutable RC12 (`1b0c4351c`, `bonsai-rc12`, zero recompile).** Across `3,686` evaluated benchmark items (`0` GPU downtime during Phases 0–2, peak junction `<= 94.0 °C`, `0` thermal aborts, `0` tool-parser errors), graceful budget closure (`reasoning_budget_tokens` + `reasoning_budget_message`) achieved strict Pareto dominance over uncapped `--reasoning auto` on every tested slice — documented in full in [RC12-REASONING-BUDGET-RESULTS-2026-12-08.md](RC12-REASONING-BUDGET-RESULTS-2026-12-08.md):
+
+- **Coding (`EvalPlus`, `B=2560`):** `HumanEval 97.56% / HumanEval+ 93.29%` (`+10.97 pp` vs. uncapped `think`, `+1.83 pp` vs. `nothink`, `0.0%` trunc), `MBPP 93.65% / MBPP+ 80.69%` (`+10.32 pp` vs. uncapped `think`, `+3.44 pp` vs. `nothink`, `0.26%` trunc, `0` empty).
+- **Graduate STEM & Math (`B=6144`):** `GPQA-Diamond 85.35%` (`169/198`, `+44.44 pp` vs. uncapped `think`, `+37.37 pp` vs. `nothink_concise`, `0.0%` trunc, `-17.4%` tokens); `MATH-500 98.20%` (`491/500`, `100%` L1/L2/L4, `94.78%` L5, `0.0%` trunc, `-9.6%` tokens).
+- **MMLU-Pro Bifurcation Slice (`n=300`, `B=4096`):** `77.00%` overall (`law 26% → 68%` beating `nothink 56%`, `engineering 42% → 68%`, `math 83% → 95%`, `-41.1%` tokens, `0` empty).
+- **Agentic Tools (`BFCL v3` `parallel` + `irrelevance`, `n=440`, `B=256`):** `88.41%` combined (`90.50%` parallel / `86.67%` irrelevance — beating both `nothink` and uncapped `think`, with `0` JSON/tool parse errors and `0` leaked tags across all `1,320` budget-capped calls).
+- **Live Production Cutover (Phase 3, `.rc12-pre-budget.bak` backups saved):** Wired server-wide `--reasoning-budget 6144` + `--reasoning-budget-message` safety net into `hermes-inference-model.service`, updated Hermes main/Librarian defaults to fast `nothink` (`reasoning_effort: none`, verified natively supported by RC12's Qwen3.5 Jinja template; note `"high"` returns HTTP 400 so only `none`/`low`/`medium`/`xhigh` are valid) with budget-capped `medium` (`B=2560`/`4096`) on planning, curation, and subagent delegation. Clean `12 s` restart holding `/dev/dri/renderD128` verified `runtime_status=active`, steady-state VRAM `11,481.3 MiB`, all 3 Hermes user services `active`, and `5/5` post-cutover smoke checks passing.
+
+---
+
 ## RC12 Standardized Benchmark Suite Completed — December 5, 2026
 
 **Full Phase 0–7 dual-mode (`enable_thinking: false` vs. `--reasoning auto`) standardized evaluation and comparative analysis completed on live immutable RC12 (`1b0c4351c`, `bonsai-rc12`, RX 9060 XT `gfx1200`).** Across `14,461` evaluated API items (`49.74M` tokens) plus a single `13.5`-minute back-to-back Phase 6 GPU window for canonical `llama-bench` and full WikiText-2 test `llama-perplexity`, live Hermes remained untouched during Phases 0–5 and restored cleanly post-Phase 6 (`active`, `11,481 MiB` VRAM on `card1`, `/health` `ok`). Full results, Thinking vs. Non-Thinking Pareto routing rules, and web-verified published model comparisons are documented in [RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md](RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md):

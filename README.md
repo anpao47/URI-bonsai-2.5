@@ -23,27 +23,28 @@ Source provenance, qualification history, and optimization roadmap for **Ternary
 | `core5_gm` / `all6_gm` decode (tok/s) | 87.41 / 82.66 | 98.28 / 93.88 | 98.41 / 93.98 | **97.77 / 93.47** | -0.67% / -0.58% | **+11.60% / +12.87%** (`2/0/0`) |
 | Perplexity (`c=512`, 20 chunks, `q8_0` KV) | 11.0670 ± 0.4743 | 11.0366 ± 0.4723 | 11.0366 ± 0.4723 | **11.0366 ± 0.4723** | +0.0000 (identical) | **-0.0304** (passes `<= 11.067`) |
 
-### Standardized Capability, Long-Context, & Hardware Benchmarks — RC12 (`1b0c4351c`, December 5, 2026)
+### Standardized Capability, Reasoning-Budget Tuning, & Hardware Benchmarks — RC12 (`1b0c4351c`, December 5–8, 2026)
 
-Full dual-mode (`enable_thinking: false` vs. `--reasoning auto`) evaluation across `14,461` API items (`49.74M` tokens) plus canonical `llama-bench` and full WikiText-2 test `llama-perplexity` — see **[RC12 Standardized Benchmark & Model Comparison Report](docs/RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md)**:
+Full dual-mode (`enable_thinking: false` vs. uncapped `--reasoning auto`) evaluation across `14,461` API items (`49.74M` tokens) plus canonical `llama-bench` and full WikiText-2 test `llama-perplexity` ([December 5 Report](docs/RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md)), followed by **graceful `<think>` reasoning-budget capping (`reasoning_budget_tokens` / `--reasoning-budget`, `3,686` items, zero recompile)** and live **Hermes dual-mode routing + `--reasoning-budget 6144` safety-net cutover** ([December 8 Results Report](docs/RC12-REASONING-BUDGET-RESULTS-2026-12-08.md)):
 
-| Benchmark | `nothink` (`enable_thinking: false`) | `think` (`--reasoning auto`) | Headline Note (`6.22 GB`, `1.75 bpw`) |
-|---|---:|---:|---|
-| **HumanEval / HumanEval+** (`n=164`, EvalPlus) | **95.73% / 91.46%** | 83.54% / 82.32% (`97.1%` non-trunc) | Beats `Llama-3.3-70B` / `GPT-4o-mini` at `143 tok/s` agg |
-| **MBPP / MBPP+** (`n=378`, EvalPlus) | **89.68% / 77.25%** | 76.72% / 70.37% (`90.5%` non-trunc) | `nothink` `10.3×` faster at `4K` budget (`122 tok/s` agg) |
-| **GSM8K** (`n=1,319`, 0-shot) | 93.71% | **94.16%** | `+0.45 pp` for `1.56×` tokens |
-| **MATH-500** (`n=500`, symbolic) | 83.80% (L5 `62.69%`) | **91.00%** (L5 **`80.60%`**) | **`+7.20 pp`** overall, **`+17.91 pp`** on Level 5 |
-| **IFEval** (`n=541`, prompt / inst strict) | 78.74% / **85.01%** | **80.04%** / 81.41% (`80.22%` `T=0.6`) | `95.0%` non-trunc `think`; `nothink` uses `5.0×` fewer tok |
-| **MMLU-Pro** (stratified `1,400`, 14 cats) | **68.79%** `[66.3, 71.2]` | 68.64% (`89.7%` non-trunc) | Matches `Qwen2.5-32B` / `Llama-3.3-70B`; `think` `+5..+10 pp` STEM |
-| **GPQA-Diamond** (`n=198`, 4-MCQ) | **47.98%** concise (`10.6%` verb `1K`) | 40.91% (**`97.6%`** non-trunc) | `58.1%` of PhD items exceed `8K` budget (`2.0%` loops) |
-| **BFCL v3** (`n=1,240`, live `--jinja` tools) | **90.81%** AST / **85.83%** irrel | **90.94%** AST (`92.5%` parallel) | `nothink` `90.65%` 5-cat micro at `3.67 s/call` |
-| **RULER Long-Context** (`8K → 48K`, 8 tasks) | **98.40% → 97.62% → 97.80% → 96.68%** | 73.5% (16K) / 71.5% (48K; **96% QA**) | Only `-1.72 pp` across `8K → 48K`; `100%` NIAH+VT at `48K` |
-| **Canonical `llama-bench`** (raw, no MTP) | `pp512: 1,147.8` / `tg128: 38.70` (`d=0`) | `tg128: 29.52 tok/s` (`d=49,152`) | Live MTP yields `2.53×–3.49×` speedup (`97.8–135.0 tok/s`) |
-| **Full WikiText-2 Test PPL** (`q8_0` KV) | **`12.0800 ± 0.0969`** (`c=512`, 580 chunks) | **`12.3285 ± 0.1022`** (`c=2048`, 145 chunks) | `~0.83 bpb` on `248K` vocab; zero `1.75 bpw` collapse |
+| Benchmark | `nothink` (`enable_thinking: false`) | `think` Uncapped (Dec 5) | **Budget-Capped `think` (Dec 8)** | Headline Note (`6.22 GB`, `1.75 bpw`) |
+|---|---:|---:|---:|---|
+| **HumanEval / HumanEval+** (`n=164`, EvalPlus) | 95.73% / 91.46% | 83.54% / 82.32% (`15.2%` tr) | **97.56% / 93.29%** (`B=2560`, `0%` tr) | **`+10.97 pp`** vs. uncapped, **`+1.83 pp`** vs. `nothink`, `-14%` tok |
+| **MBPP / MBPP+** (`n=378`, EvalPlus) | 89.68% / 77.25% | 76.72% / 70.37% (`22.2%` tr) | **93.65% / 80.69%** (`B=2560`, `0.3%` tr) | **`+10.32 pp`** vs. uncapped, **`+3.44 pp`** vs. `nothink`, `-21%` tok |
+| **GSM8K** (`n=1,319`, 0-shot) | 93.71% | **94.16%** | — | `+0.45 pp` for `1.56×` tokens |
+| **MATH-500** (`n=500`, symbolic) | 83.80% (L5 `62.69%`) | 91.00% (L5 `80.60%`) | **98.20%** (L5 **`94.78%`**, `B=6144`) | **`100%` L1/L2/L4**, **`0.0%` tr**, `-9.6%` tok vs. uncapped |
+| **IFEval** (`n=541`, prompt / inst strict) | 78.74% / **85.01%** | **80.04%** / 81.41% | — | `95.0%` non-trunc `think`; `nothink` uses `5.0×` fewer tok |
+| **MMLU-Pro** (`1,400` / `300` slice) | 68.79% (`54.0%` 300-slice) | 68.64% (`50.3%` 300-slice) | **77.00%** 300-slice (`B=4096`) | **`law 26→68%`**, **`eng 42→68%`**, **`math 83→95%`**, `-41%` tok |
+| **GPQA-Diamond** (`n=198`, 4-MCQ) | 47.98% concise | 40.91% (`58.1%` tr) | **85.35%** (`B=6144`, `0%` tr) | **`+44.44 pp`** vs. uncapped, **`+37.37 pp`** vs. `nothink`, `-17%` tok |
+| **BFCL v3** (`1,240` / `440` `par+irr`) | 90.81% AST (`86.59%` 440) | 90.94% AST (`85.68%` 440) | **88.41%** 440 (`B=256`, `0` err) | **`90.5%` parallel + `86.7%` irrelevance**, `0` parse errors |
+| **RULER Long-Context** (`8K → 48K`, 8 tasks) | **98.40% → 97.62% → 97.80% → 96.68%** | 73.5% (16K) / 71.5% (48K; **96% QA**) | — (route `nothink`) | Only `-1.72 pp` across `8K → 48K`; `100%` NIAH+VT at `48K` |
+| **Canonical `llama-bench`** (raw, no MTP) | `pp512: 1,147.8` / `tg128: 38.70` (`d=0`) | `tg128: 29.52 tok/s` (`d=49,152`) | — | Live MTP yields `2.53×–3.49×` speedup (`97.8–135.0 tok/s`) |
+| **Full WikiText-2 Test PPL** (`q8_0` KV) | **`12.0800 ± 0.0969`** (`c=512`, 580 chunks) | **`12.3285 ± 0.1022`** (`c=2048`, 145 chunks) | — | `~0.83 bpb` on `248K` vocab; zero `1.75 bpw` collapse |
 
 ## Repository Guide
 
-- **[RC12 reasoning-budget tuning & Hermes dual-mode routing plan (2026-12-07)](docs/RC12-REASONING-BUDGET-ROUTING-PLAN-2026-12-07.md)** — next-phase zero-downtime sweep of RC12's native `reasoning_budget_tokens` / `--reasoning-budget` graceful `</think>` closure across `HumanEval+`, `MBPP+`, `GPQA-Diamond`, `MMLU-Pro` (`law` + STEM), and `BFCL v3`, followed by live Hermes safety-net and dual-mode routing cutover.
+- **[RC12 reasoning-budget tuning & Hermes dual-mode routing results (2026-12-08)](docs/RC12-REASONING-BUDGET-RESULTS-2026-12-08.md)** — 3-way Pareto results (`nothink` vs. uncapped `think` vs. budget-capped `think`) across `HumanEval+` (`93.29%`), `MBPP+` (`80.69%`), `GPQA-Diamond` (`85.35%`), `MMLU-Pro` bifurcation slice (`77.00%`: `law 68%`, `eng 68%`, `math 95%`), `MATH-500` (`98.20%`), and `BFCL v3` (`B=256` `90.5%` parallel / `86.7%` irrelevance, `0` parse errors), plus live Hermes `--reasoning-budget 6144` safety-net and dual-mode routing cutover (`5/5` smoke verified).
+- **[RC12 reasoning-budget tuning & Hermes dual-mode routing plan (2026-12-07)](docs/RC12-REASONING-BUDGET-ROUTING-PLAN-2026-12-07.md)** — execution plan for the Phase 0–4 budget sweep and live Hermes cutover.
 - **[RC12 standardized benchmark & model comparison report (2026-12-05)](docs/RC12-STANDARDIZED-BENCHMARKS-2026-12-05.md)** — complete dual-mode (`nothink` vs. `--reasoning auto`) results across `IFEval`, `GSM8K`, `MATH-500`, `HumanEval+`, `MBPP+`, `GPQA-Diamond`, `MMLU-Pro`, `BFCL v3`, `RULER 8K–48K`, canonical `llama-bench`, and full `WikiText-2` test perplexity, plus Thinking vs. Non-Thinking Pareto routing policy and web-verified comparisons against published open/closed models.
 - **[RC12 standardized benchmark & model comparison plan (2026-12-04)](docs/RC12-STANDARDIZED-EVAL-PLAN-2026-12-04.md)** — execution protocol for the Phase 0–7 benchmark suite.
 - **[RC12 source handoff](rc12-handoff/README.md)** — incremental RC11→RC12 (`09-rc11-to-rc12-1b0c4351c.patch`, `+48/-7`) and cumulative RC4→RC12 (`rc4-to-rc12-1b0c4351c.patch`) patches, [checksum manifest](rc12-handoff/MANIFEST.sha256), portable [RC12 serving profiles](rc12-handoff/profiles/rc12_profiles.env), and [freeze manifest](rc12-handoff/profiles/rc12_freeze.json).

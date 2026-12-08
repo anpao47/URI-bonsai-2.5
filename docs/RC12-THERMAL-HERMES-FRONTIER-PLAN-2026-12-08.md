@@ -63,4 +63,4 @@ With **immutable RC12 (`1b0c4351c`, Ternary Bonsai 2.5 27B `PTQ1_0-mtp`, `6.22 G
 
 ### Phase 4 — Unified Sanitized Report & SSH GitHub Publish
 - Publish `docs/RC12-THERMAL-HERMES-FRONTIER-RESULTS-2026-12-XX.md` covering Track 1 thermal/efficiency curves, Track 2 Hermes hardening + E2E workflow telemetry, and Track 3 complete capability + frontier tables.
-- Update `README.md` and `docs/HANDOFF.md`, verify `0` sanitization hits (no usernames, `/home/`, private IPs, tailnet domains, credentials, live configs, or raw `.jsonl` files), and push via SSH to `anpao47/URI-bonsai-2.5` (`main`).
+- Update `README.md` and `docs/HANDOFF.md`, verify `0` sanitization hits (no local usernames, home directory paths, private IPs, tailnet domains, credentials, live configs, or raw `.jsonl` files), and push via SSH to `anpao47/URI-bonsai-2.5` (`main`).

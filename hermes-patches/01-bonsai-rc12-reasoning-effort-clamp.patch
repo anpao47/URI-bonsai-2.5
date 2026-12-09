@@ -1,0 +1,59 @@
+--- a/agent/reasoning_effort.py
++++ b/agent/reasoning_effort.py
+@@ -90,6 +90,16 @@
+ #: Meta Model API (Muse): rejects ``none``.
+ META_AI_EFFORTS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
+ 
++#: Local Bonsai RC12 (Qwen3.5 Jinja template via llama-server): accepts none/low/medium/xhigh
++#: and rejects minimal/high/max with HTTP 400.
++BONSAI_RC12_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "xhigh")
++
++
++def is_bonsai_rc12_model(model: Optional[str]) -> bool:
++    """True for local ``bonsai-rc12`` (with or without a provider prefix)."""
++    bare = (model or "").strip().lower().rsplit("/", 1)[-1]
++    return bare == "bonsai-rc12" or bare.startswith("bonsai-rc12-")
++
+ #: Gemini 4 (``gemini-4-argon``) ``thinkingLevel``: thinking cannot be disabled, ``minimal`` and
+ #: ``thinkingBudget`` 400 (live on Vertex global, 2026-10-13).
+ GEMINI4_THINKING_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+@@ -207,6 +217,8 @@
+     if (provider or "").strip().lower() == "openai-codex":
+         supported = codex_supported_efforts(model)
+         return (*supported, "ultra") if api_mode == "codex_app_server" and "max" in supported else supported
++    if is_bonsai_rc12_model(model):
++        return BONSAI_RC12_EFFORTS
+     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
+     local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
+     # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
+--- a/plugins/model-providers/custom/__init__.py
++++ b/plugins/model-providers/custom/__init__.py
+@@ -4,7 +4,7 @@
+ from typing import Any
+ from urllib.parse import urlparse
+ 
+-from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
++from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, chat_endpoint_efforts, clamp_effort
+ from providers import register_provider
+ from providers.base import ProviderProfile
+ from utils import base_url_host_matches
+@@ -41,7 +41,7 @@
+         the widest OpenAI-compat set is the honest ceiling; ``ultra`` still clamps
+         to ``max`` via the shared ``clamp_effort`` policy.
+         """
+-        return OPENAI_COMPAT_WIRE_EFFORTS
++        return chat_endpoint_efforts(model, self.base_url)
+ 
+     def default_reasoning_config(self, model: str | None = None) -> dict | None:
+         """Unset ``agent.reasoning_effort`` → ``medium``, as on the Nous / OpenRouter profiles.
+@@ -80,7 +80,9 @@
+                 # "none" / "default"; any graded level ("medium", "high") 400s (#75089).
+                 top_level["reasoning_effort"] = "default"
+             elif effort:
+-                top_level["reasoning_effort"] = clamp_effort(effort, OPENAI_COMPAT_WIRE_EFFORTS)
++                top_level["reasoning_effort"] = clamp_effort(
++                    effort, chat_endpoint_efforts(ctx.get("model"), ctx.get("base_url"))
++                )
+         return extra_body, top_level
+ 
+     def fetch_models(

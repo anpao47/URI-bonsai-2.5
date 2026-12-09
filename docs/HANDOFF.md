@@ -1,5 +1,14 @@
 # URI Bonsai 2.5 optimization: handoff and current state
 
+## Project Status: RC12 Frozen & Complete — December 9, 2026
+
+**Optimization and evaluation on immutable RC12 (`1b0c4351ce4c1656796f1c5cda9ff8b6798c2ef6`, `bonsai-rc12`) are formally frozen and complete at the owner's direction.**
+
+- **Frozen production state:** Immutable `releases/rc12-vulkan-bonsai` (`2×64K` slots, `--reasoning auto --reasoning-budget 6144`, steady-state VRAM `~11,521 MiB`), persistent `145 W` zero-loss RX 9060 XT board power cap (`rx9060xt-powercap.service` enabled, temporary sweep helper removed), hardened Hermes `v0.23.6-inference-ui` (`bonsai-rc12` effort-clamp patch archived + native `bonsai-delegation-tiers` plugin wiring `fast`/`tools`/`code`/`standard`/`deep B=12288` tiers), all 3 Hermes user services `active (running)`, `/health` `{"status":"ok"}`.
+- **Re-open criteria:** Do not run further micro-tuning or GPU sweeps against RC12 unless the owner initiates a new campaign for a new model checkpoint, major Mesa/RADV Vulkan driver update, or major Hermes upgrade.
+
+---
+
 ## RC12 Thermal Efficiency, Hermes Hardening, & Frontier Eval Campaign Completed — December 8–9, 2026
 
 **All four tracks of the post-cutover RC12 campaign (`Track 1 Thermal → Track 2 Hermes Hardening → Track 3 Frontier Evals → Track 4 Publish`) completed on immutable RC12 (`1b0c4351c`, `bonsai-rc12`, zero recompile, zero GPU downtime).** Full telemetry, E2E workflow results, and benchmark tables are documented in [RC12-THERMAL-HERMES-FRONTIER-RESULTS-2026-12-09.md](RC12-THERMAL-HERMES-FRONTIER-RESULTS-2026-12-09.md):

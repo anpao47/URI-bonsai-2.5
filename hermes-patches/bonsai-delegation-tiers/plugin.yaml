@@ -1,0 +1,5 @@
+name: bonsai-delegation-tiers
+version: 1.0.0
+description: "Per-task reasoning-budget delegation tiers (fast, tools, code, standard, deep B=12288) for local bonsai-rc12."
+author: URI-bonsai-2.5
+kind: backend

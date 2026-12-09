@@ -6,7 +6,7 @@ Following the [December 8, 2026 RC12 Reasoning-Budget Tuning & Hermes Cutover](R
 
 ### Campaign Headlines (`6.22 GB` Weights on Single Consumer RX 9060 XT)
 
-- **Track 1 — RX 9060 XT Sustained Thermal & Power Baseline (`160 W` read-only):** Because `hwmon/power1_cap` is `root:root 0644` and non-interactive `sudo` was unavailable, Track 1 executed the read-only `160 W` default-cap characterization without attempting any privilege escalation. Over a sustained 3-minute dual-slot synthetic prefill+decode load (`18` requests, `13,824` tokens, `cache_prompt: false`), `card1` averaged **`79.25 °C` steady-state junction** (`p50 = 80.0 °C`, `p95 = 84.0 °C`, `peak = 85.0 °C`) and **`73.99 °C` memory** (`peak = 78.0 °C`) at **`139.23 W` mean board power** (`160.0 W` peak), **`1,472 RPM`** (`46.1%` PWM), **`71.08 tok/s` aggregate decode** (`38.22 tok/s` per slot, **`0.5105 tok/s/W`**), and **`0` thermal pauses**, cooling back to `50.0 °C` junction / `6.0 W` / `0 RPM` within `30 s` of idle. An optional owner-installable `systemd` / `udev` `135–145 W` power-cap unit is documented in Section 2 for multi-hour dense thinking sweeps.
+- **Track 1 — RX 9060 XT Sustained Thermal & Power-Efficiency Pareto Sweep (`160 W → 145 W / 135 W / 125 W`):** Executed the full 4-point sustained 3-minute dual-slot sweep (`cache_prompt: false`, `1 Hz` hwmon telemetry, `0` thermal pauses at every cap) using an owner-installed strictly bounded root helper (`125–160 W`), restoring `160 W` afterward. Every capped point stayed **`<= 82.0 °C` peak junction (`-3.0 °C` vs. `160 W` `85.0 °C` peak)** with **`<= 1.29%` aggregate decode loss**: **`145 W`** achieved **`72.36 tok/s` (`+1.80%` agg / `+0.24%` per-slot, `0%` loss, `+3.0%` `tok/s/W`, `81.0 °C` p95 / `82.0 °C` peak junction, identical `78.0 °C` peak mem)**; **`135 W`** achieved **`70.46 tok/s` (`-0.87%` agg, `-10.9 W` steady power, `+7.6%` `tok/s/W`, `-141 RPM` fan)**; and **`125 W`** achieved **`70.16 tok/s` (`-1.29%` agg, `-18.2 W` / `-13.1%` steady power, `+13.6%` `tok/s/W` at `0.5797 tok/s/W`, `-385 RPM` / `-26%` fan speed)**.
 - **Track 2 — Live Hermes Hardening & 5-Case E2E Workflow Suite (`5/5` passed, `0` HTTP 400s):** Eliminated the `reasoning_effort` HTTP 400 trap (`bonsai-rc12`'s Qwen3.5 Jinja template accepts `none`, `low`, `medium`, `xhigh` and previously rejected `minimal`, `high`, and `max` with HTTP 400) by clamping `bonsai-rc12` onto `("none", "low", "medium", "xhigh")` in Hermes's canonical effort-clamping layer (`agent/reasoning_effort.py` and `plugins/model-providers/custom/__init__.py`, `.pre-hardening.bak` backups preserved). Verified **8/8** Hermes effort levels (`none`, `minimal → low`, `low`, `medium`, `high → medium`, `xhigh`, `max → xhigh`, `ultra → xhigh`) return **HTTP 200** through both main and auxiliary transports. Restarted only `hermes-inference-ui` and `hermes-inference-dashboard` (zero GPU/model downtime; `hermes-inference-model` untouched, `card1` `active`). All **5/5** live multi-turn Hermes + Librarian E2E workflows passed (`65–96%` prefix-cache reuse on interactive/Librarian loops, `41–68%` on cached `B=2560` code debugging with unit-test-verified patch, `6/6` on `nothink` vs. `B=256` parallel/irrelevance tools, and exact STEM/delegation answers at `B=4096` including live `high → medium` clamping).
 - **Track 3 — Gap-Closing & Un-Saturated Frontier Benchmarks (`1,936` new evals, `0` GPU downtime, strict `message.content`-only scoring):**
   - **`IFEval` (`n=541`, `B=1536`, `max_tokens=3072`):** **`90.76%` prompt-strict** (`491/541`, 95% CI `[88.02%, 92.92%]`, **`+12.02 pp`** vs. `nothink 78.74%`, **`+10.72 pp`** vs. uncapped `think 80.04%`), **`93.76%` instruction-strict**, **`93.53%` prompt-loose**, **`95.80%` instruction-loose**, **`0` empty responses**, truncation cut from `15.7%` → **`2.40%`**.
@@ -18,34 +18,48 @@ Following the [December 8, 2026 RC12 Reasoning-Budget Tuning & Hermes Cutover](R
 
 ---
 
-## 2. Track 1: RX 9060 XT Sustained Thermal & Power Baseline (`160 W`)
+## 2. Track 1: RX 9060 XT Sustained Thermal & Power-Efficiency Pareto Sweep (`160 W → 145 W / 135 W / 125 W`)
 
-### 2.1 Protocol & Privilege Boundary
+### 2.1 Protocol & Safety Guardrails
 
-- **Target device:** AMD Radeon RX 9060 XT 16 GiB (`card1`, `gfx1200`, Vulkan RADV), hwmon `power1_cap` = `160 W` default (hardware range `112–182 W`).
-- **Privilege posture:** `power1_cap` is `root:root 0644` and non-interactive `sudo` was not enabled in-session. Per campaign guardrails, Track 1 ran as a strictly read-only `160 W` baseline characterization without attempting any permission change or privilege escalation.
-- **Workload:** `10 s` idle → `180 s` sustained 2-slot (`concurrency=2`) uncached prefill+decode (`max_tokens=768`, `cache_prompt=false`, `18` completed requests, `1,960` prompt tokens, `13,824` completion tokens) → `30 s` cooldown, sampled at `1 Hz` with active `94 °C → 84 °C` / `< 100 °C` thermal guards.
+- **Target device:** AMD Radeon RX 9060 XT 16 GiB (`card1`, `gfx1200`, Vulkan RADV), hwmon `power1_cap` default `160 W` (hardware range `112–182 W`).
+- **Sanctioned execution:** The owner installed a strictly bounded root-owned helper accepting only `{125000000, 135000000, 145000000, 160000000}` µW on `card1`'s hwmon `power1_cap`, with automatic restore to `160 W` upon sweep exit.
+- **Matched workload:** Each cap level executed the identical `10 s` idle → `180 s` sustained 2-slot (`concurrency=2`) uncached prefill+decode (`max_tokens=768`, `cache_prompt=false`, `17–18` requests, `13,056–13,824` completion tokens) → `30 s` cooldown sequence, sampled at `1 Hz` with active `94 °C → 84 °C` / `< 100 °C` thermal guards and a cool-down wait between power-cap steps.
 
-### 2.2 Measured `160 W` Baseline Telemetry
+### 2.2 Complete 4-Point Power-Cap Pareto Table (`60–180 s` Steady-State)
 
-| Phase / Metric | Mean | Median (p50) | p95 | Min | Peak |
-|---|---:|---:|---:|---:|---:|
-| **Idle (`10 s`)** — Junction / Edge / Mem (°C) | 35.0 / 34.0 / 42.0 | 35.0 / 34.0 / 42.0 | 35.0 / 34.0 / 42.0 | 35.0 / 34.0 / 42.0 | 35.0 / 34.0 / 42.0 |
-| **Idle (`10 s`)** — Board Power (W) / Fan (RPM) | `6.0 W` / `0 RPM` | `6.0 W` / `0 RPM` | `6.0 W` / `0 RPM` | `6.0 W` / `0 RPM` | `6.0 W` / `0 RPM` |
-| **Sustained Steady-State (`60–180 s`)** — Junction (°C) | **79.25** | 80.0 | **84.0** | 66.0 | **85.0** |
-| **Sustained Steady-State (`60–180 s`)** — Edge / Mem (°C) | 61.21 / 73.99 | 61.0 / 74.0 | 63.0 / 77.0 | 59.0 / 70.0 | 64.0 / 78.0 |
-| **Sustained Steady-State (`60–180 s`)** — Board Power (W) | **139.23** | 144.0 | 158.0 | 61.0 | **160.0** |
-| **Sustained Steady-State (`60–180 s`)** — Fan (RPM / PWM %) | `1,472` / `46.1%` | `1,483` / `46.7%` | `1,505` / `46.7%` | `1,388` / `43.9%` | `1,508` / `47.8%` |
-| **Sustained Steady-State (`60–180 s`)** — GPU Busy (%) | `85.2%` | `87%` | `94%` | `46%` | `95%` |
-| **Throughput & Efficiency** (`194.5 s` active wall) | **`71.08 tok/s` agg** (`38.22` per-slot decode, `210.0` prompt) | — | — | — | **`0.5105 tok/s/W`** |
-| **Cooldown (`+30 s` post-load)** | `50.0 °C` junc / `49.0 °C` edge / `58.0 °C` mem / `6.0 W` / `0 RPM` (`~1.17 °C/s` drop) | — | — | — | **`0` pauses** (`94 °C`) |
+| Board Power Cap | Aggregate Decode (`Δ vs. 160 W`) | Per-Slot Decode (`Δ vs. 160 W`) | Steady Power Mean / Peak (W) | Efficiency `tok/s/W` (`Δ`) | Junction Mean / p95 / Peak (°C) | Memory Mean / Peak (°C) | Fan Mean RPM (PWM %) | `94 °C` Pauses |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`160 W` (stock)** | `71.08` (`+0.00%`) | `38.22` (`+0.00%`) | `139.2 / 160.0` | `0.5105` (`+0.0%`) | `79.2 / 84.0 / 85.0` | `74.0 / 78.0` | `1,472` (`46.1%`) | `0` |
+| **`145 W` (zero-loss knee)** | **`72.36` (`+1.80%`)** | **`38.31` (`+0.24%`)** | `137.6 / 146.0` | `0.5259` (`+3.0%`) | `79.3 /` **`81.0 / 82.0`** | `74.8 / 78.0` | `1,460` (`45.7%`) | `0` |
+| **`135 W` (balanced knee)** | **`70.46` (`-0.87%`)** | `36.86` (`-3.56%`) | **`128.3 / 136.0`** | **`0.5493` (`+7.6%`)** | **`79.0 / 81.0 / 82.0`** | `77.2 / 80.0` | **`1,331` (`42.3%`)** | `0` |
+| **`125 W` (max-efficiency / quiet)** | **`70.16` (`-1.29%`)** | `36.51` (`-4.47%`) | **`121.0 / 125.0`** | **`0.5797` (`+13.6%`)** | `79.3 / 82.0 / 82.0` | `78.5 / 82.0` | **`1,087` (`35.9%`)** | `0` |
 
-### 2.3 Thermal Behavior Across Multi-Hour Track 3 Sweeps & Optional Power-Cap Recommendation
+*Idle baseline (`160 W`):* `35.0 °C` junction / `34.0 °C` edge / `42.0 °C` mem / `6.0 W` / `0 RPM` (zero-RPM idle mode), cooling back to `50–57 °C` junction / `6.0 W` / `0 RPM` within `30 s` post-load across all four caps.
 
-- Across the entire **~14.2 hours of continuous Track 3 dual-slot thinking load** (`3.82M` generated tokens across `IFEval`, `AIME B=6144/12288`, `MMLU-Pro 1,100`, and `LiveCodeBench v6`), the stock `160 W` cap ran almost completely throttle-free:
-  - `IFEval` (`2.18 h`), `AIME B=6144` (`1.16 h`), `AIME B=12288` (`1.90 h`), and `LiveCodeBench v6` (`1.78 h`) peaked at **`91.0–92.0 °C`** with **`0` thermal pauses**.
-  - Only the `7.45 h` `MMLU-Pro` run touched `94.0 °C` twice, triggering two clean `94 °C → 62–63 °C` cooldown pauses (`< 0.5%` wall-time impact).
-- **Optional owner-applied power cap (`135–145 W`):** Because 3-minute steady-state already averages `139.2 W` (with `158–160 W` spikes driving long heat-soak peaks toward `92–94 °C`), an owner-authorized `135 W` or `140 W` cap (`135000000` or `140000000` µW) via a root-owned `udev` rule or `systemd` oneshot unit writing `/sys/class/drm/card1/device/hwmon/hwmon*/power1_cap` is expected to trim those `158–160 W` thermal peaks into the `<= 84 °C` band with minimal decode loss. No system files were modified during this session.
+### 2.3 Physics Findings, Pareto Knee Selection, & Optional Persistence
+
+1. **VBIOS Closed-Loop Junction Regulation (`~79 °C` target):** Because the RX 9060 XT VBIOS fan curve actively regulates junction temperature near `~79 °C`, lowering `power1_cap` converts thermal headroom into **both `-3.0 °C` lower `p95`/peak junction spikes (`84→81 °C` p95, `85→82 °C` peak) AND dramatically quieter fan speeds (`1,472 → 1,087 RPM`, `-26%` at `125 W`)**.
+2. **Memory-Temp Trade-Off at Low Fan RPM:** Because the VBIOS fan curve tracks junction rather than GDDR6 memory, running `26%` slower fan speeds at `125 W` raises steady-state memory temperature by `+4.5 °C` (`74.0 → 78.5 °C` mean, `78 → 82 °C` peak — still well within GDDR6 spec, but worth noting).
+3. **Pareto Knee Recommendations (all meet `<= 84 °C` junction & `<= 3%` aggregate decode loss):**
+   - **Strict zero-loss / peak-clipping (`145 W`):** **`+1.80%` aggregate / `+0.24%` per-slot decode** (eliminates `160 W` transient overshoot), `-3.0 °C` peak/p95 junction (`82.0 °C` peak), zero memory-temperature penalty (`78.0 °C` peak), `+3.0%` `tok/s/W`.
+   - **Balanced efficiency & acoustics (`135 W`):** **`-0.87%` aggregate decode**, **`-10.9 W` steady power (`-7.8%`)**, **`+7.6%` `tok/s/W`**, `81.0 °C` p95 / `82.0 °C` peak junction, `-141 RPM` fan, `80.0 °C` peak mem.
+   - **Maximum efficiency & silence (`125 W`):** **`-1.29%` aggregate decode**, **`-18.2 W` steady power (`-13.1%`)**, **`+13.6%` `tok/s/W` (`0.5797`)**, `82.0 °C` peak junction, **`-385 RPM` (`-26%`) fan speed (`1,087 RPM`)**.
+4. **Multi-Hour Track 3 Reference & Optional Persistent Unit:** Across `~14.2 h` of continuous stock `160 W` Track 3 thinking load (`3.82M` tokens), 4 of 5 runs peaked at `91–92 °C` (`0` pauses) and only the `7.45 h` `MMLU-Pro` sweep touched `94 °C` twice (`< 0.5%` wall-time impact). Power cap was restored to stock `160 W` after the sweep; if the owner wants to persist a knee (e.g. `135 W` or `145 W`) across reboots, a minimal root-owned `systemd` oneshot unit suffices:
+
+```ini
+# /etc/systemd/system/rx9060xt-powercap.service (optional, owner-managed)
+[Unit]
+Description=Set RX 9060 XT card1 board power cap (Pareto knee)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for f in /sys/class/drm/card1/device/hwmon/hwmon*/power1_cap; do echo 135000000 > "$f"; done'
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ---
 

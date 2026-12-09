@@ -2,19 +2,24 @@
 
 ## 1. Executive Summary
 
-Following the [December 8, 2026 RC12 Reasoning-Budget Tuning & Hermes Cutover](RC12-REASONING-BUDGET-RESULTS-2026-12-08.md) and the [campaign execution plan](RC12-THERMAL-HERMES-FRONTIER-PLAN-2026-12-08.md), all four tracks completed sequentially (**Track 1 → Track 2 → Track 3 → Track 4**) on **immutable RC12 (`1b0c4351ce4c1656796f1c5cda9ff8b6798c2ef6`, Ternary Bonsai 2.5 27B `PTQ1_0-mtp`, `1.75 bpw`, `6.22 GB` weights, AMD Radeon RX 9060 XT 16 GiB, Vulkan RADV `gfx1200`)** with **zero recompilation, zero GPU downtime, zero thermal aborts, and `0` empty `message.content` responses across all `1,936` frontier benchmark evaluations (`3.82M` completion tokens)**.
+Following the [December 8, 2026 RC12 Reasoning-Budget Tuning & Hermes Cutover](RC12-REASONING-BUDGET-RESULTS-2026-12-08.md) and the [campaign execution plan](RC12-THERMAL-HERMES-FRONTIER-PLAN-2026-12-08.md), all four tracks completed sequentially (**Track 1 → Track 2 → Track 3 → Track 4**) on **immutable RC12 (`1b0c4351ce4c1656796f1c5cda9ff8b6798c2ef6`, Ternary Bonsai 2.5 27B `PTQ1_0-mtp`, `1.75 bpw`, `6.22 GB` weights, AMD Radeon RX 9060 XT 16 GiB, Vulkan RADV `gfx1200`)** with **zero recompilation, zero GPU downtime, zero thermal aborts, and `0` empty `message.content` responses across all `2,511` frontier benchmark evaluations (`5.21M` completion tokens)**.
 
 ### Campaign Headlines (`6.22 GB` Weights on Single Consumer RX 9060 XT)
 
 - **Track 1 — RX 9060 XT Sustained Thermal & Power-Efficiency Pareto Sweep (`160 W → 145 W / 135 W / 125 W`):** Executed the full 4-point sustained 3-minute dual-slot sweep (`cache_prompt: false`, `1 Hz` hwmon telemetry, `0` thermal pauses at every cap) using an owner-installed strictly bounded root helper (`125–160 W`), restoring `160 W` afterward. Every capped point stayed **`<= 82.0 °C` peak junction (`-3.0 °C` vs. `160 W` `85.0 °C` peak)** with **`<= 1.29%` aggregate decode loss**: **`145 W`** achieved **`72.36 tok/s` (`+1.80%` agg / `+0.24%` per-slot, `0%` loss, `+3.0%` `tok/s/W`, `81.0 °C` p95 / `82.0 °C` peak junction, identical `78.0 °C` peak mem)**; **`135 W`** achieved **`70.46 tok/s` (`-0.87%` agg, `-10.9 W` steady power, `+7.6%` `tok/s/W`, `-141 RPM` fan)**; and **`125 W`** achieved **`70.16 tok/s` (`-1.29%` agg, `-18.2 W` / `-13.1%` steady power, `+13.6%` `tok/s/W` at `0.5797 tok/s/W`, `-385 RPM` / `-26%` fan speed)**.
 - **Track 2 — Live Hermes Hardening & 5-Case E2E Workflow Suite (`5/5` passed, `0` HTTP 400s):** Eliminated the `reasoning_effort` HTTP 400 trap (`bonsai-rc12`'s Qwen3.5 Jinja template accepts `none`, `low`, `medium`, `xhigh` and previously rejected `minimal`, `high`, and `max` with HTTP 400) by clamping `bonsai-rc12` onto `("none", "low", "medium", "xhigh")` in Hermes's canonical effort-clamping layer (`agent/reasoning_effort.py` and `plugins/model-providers/custom/__init__.py`, `.pre-hardening.bak` backups preserved). Verified **8/8** Hermes effort levels (`none`, `minimal → low`, `low`, `medium`, `high → medium`, `xhigh`, `max → xhigh`, `ultra → xhigh`) return **HTTP 200** through both main and auxiliary transports. Restarted only `hermes-inference-ui` and `hermes-inference-dashboard` (zero GPU/model downtime; `hermes-inference-model` untouched, `card1` `active`). All **5/5** live multi-turn Hermes + Librarian E2E workflows passed (`65–96%` prefix-cache reuse on interactive/Librarian loops, `41–68%` on cached `B=2560` code debugging with unit-test-verified patch, `6/6` on `nothink` vs. `B=256` parallel/irrelevance tools, and exact STEM/delegation answers at `B=4096` including live `high → medium` clamping).
-- **Track 3 — Gap-Closing & Un-Saturated Frontier Benchmarks (`1,936` new evals, `0` GPU downtime, strict `message.content`-only scoring):**
+- **Track 3 — Gap-Closing & Un-Saturated Frontier Benchmarks (`2,511` new evals, `0` GPU downtime, strict `message.content`/`tool_calls`-only scoring):**
   - **`IFEval` (`n=541`, `B=1536`, `max_tokens=3072`):** **`90.76%` prompt-strict** (`491/541`, 95% CI `[88.02%, 92.92%]`, **`+12.02 pp`** vs. `nothink 78.74%`, **`+10.72 pp`** vs. uncapped `think 80.04%`), **`93.76%` instruction-strict**, **`93.53%` prompt-loose**, **`95.80%` instruction-loose**, **`0` empty responses**, truncation cut from `15.7%` → **`2.40%`**.
   - **`AIME 2024 + AIME 2025` (`n=60`: `30 + 30`, integer `000–999`):**
     - At **`B=6144`** (`max_tokens=7680`): **`80.00%` combined** (`48/60`, 95% CI `[68.22%, 88.17%]`) — **AIME 2024 `90.00%` (`27/30`)**, **AIME 2025 `70.00%` (`21/30`)**, `60.0%` budget-hit (`> 25%` trigger).
     - At **`B=12288`** (`max_tokens=13824`): **`86.67%` combined** (`52/60`, 95% CI `[75.83%, 93.09%]`, **`+6.67 pp`**) — **AIME 2024 `93.33%` (`28/30`)**, **AIME 2025 `80.00%` (`24/30`, `+10.00 pp`)**, **`0` empty responses**, `1.67%` truncation (`0%` loop truncation).
   - **`MMLU-Pro` Full 14-Category Stratified 1,400 (`B=4096`, `max_tokens=5120`, exact `seed=42` merge):** Ran the remaining `1,100` items (`82.45%`, `907/1,100`, `0.0%` truncation) and merged with the existing `300`-item `law + engineering + math` JSONL (`77.00%`) to establish the complete 14-category budget-capped score: **`81.29%`** (`1,138/1,400`, 95% CI `[79.16%, 83.24%]`) — **`+12.50 pp`** over `nothink` (`68.79%`), **`+12.65 pp`** over uncapped `think` (`68.64%`), strictly beating both baselines in **`14/14` categories**, with **`0/1,400` empty responses** and **`0.07%` truncation** (`1/1,400`).
-  - **`LiveCodeBench v6` (`test6.jsonl`, `n=175`, 2025-01-04..2025-04-06, `B=2560`, `max_tokens=4096`):** **`49.14%` Pass@1** (`86/175`, 95% CI `[41.83%, 56.49%]`, execution-verified across public + private tests) — **`100.00%` Easy (`43/43`)**, **`50.00%` Medium (`26/52`)**, **`21.25%` Hard (`17/80`)**, **`68.25%` functional (`43/63`)** vs. **`38.39%` stdin (`43/112`)**, **`0` empty responses**, `0%` loop truncation (`72.57%` budget-hit at `B=2560`, indicating additional headroom on hard problems at larger budgets).
+  - **`LiveCodeBench v6` (`test6.jsonl`, `n=175`, 2025-01-04..2025-04-06):**
+    - At **`B=2560`** (`max_tokens=4096`): **`49.14%` Pass@1** (`86/175`, 95% CI `[41.83%, 56.49%]`) — **`100.00%` Easy (`43/43`)**, `50.00%` Medium (`26/52`), `21.25%` Hard (`17/80`), `68.25%` functional vs. `38.39%` stdin, `0` empty.
+    - At **`B=6144`** (`max_tokens=7680`, running under persistent **`145 W`** cap): **`53.14%` Pass@1** (`93/175`, 95% CI `[45.76%, 60.39%]`, **`+4.00 pp`**) — `97.67%` Easy (`42/43`), **`57.69%` Medium (`30/52`, `+7.69 pp`)**, **`26.25%` Hard (`21/80`, `+5.00 pp`)**, **`71.43%` functional (`45/63`)** vs. **`42.86%` stdin (`48/112`)**, `0` empty, `3.43%` trunc, peak junction **`90.0 °C`** (`0` pauses over `3.45 h`).
+  - **`BFCL v4 multi_turn_base` (`n=200`, official Gorilla stateful simulator & `multi_turn_checker`, `145 W` cap):**
+    - **`nothink`:** **`66.50%`** (`133/200`, 95% CI `[59.70%, 72.68%]`) across `2,133` stateful tool-loop calls (`10.66` calls/item, `25.72 s/item`, **`0` parse errors, `0` leaked tags, `0` truncations**).
+    - **`think_b256` (`B=256`, `max_tokens=1280`):** **`70.00%`** (`140/200`, 95% CI `[63.32%, 75.93%]`, **`+3.50 pp`**) across `2,286` stateful tool-loop calls (`11.43` calls/item, `46.45 s/item`, **`0` parse errors, `0` leaked tags, `0` truncations**, peak junction **`89.0 °C`**, `0` pauses).
 
 ---
 
@@ -122,7 +127,10 @@ All Track 3 benchmarks ran against the live `2×64K` `bonsai-rc12` server (`conc
 | **AIME 2024 + 2025** | Combined `60` (`30 + 30`) | `6144` (`7680`) | **`80.00%`** (`48/60`) `[68.22, 88.17]` (`2024: 90.0%` / `2025: 70.0%`) | New un-saturated frontier (beyond `98.2%` MATH-500) | `3.33%` (**`0`**) | `60.00%` | `5,352.6` | `138.66` | `92.0` |
 | **AIME 2024 + 2025** | Combined `60` (`30 + 30`) | **`12288`** (`13824`) | **`86.67%`** (`52/60`) `[75.83, 93.09]` (**`2024: 93.33%` / `2025: 80.00%`**) | **`+6.67 pp`** vs. `B=6144` (`+10.0 pp` on AIME 2025) | `1.67%` (**`0`**) | `43.33%` | `8,570.9` | `226.48` | `92.0` |
 | **MMLU-Pro Full 1,400** | `14` cats × `100` (`seed=42`, `1,100` new + `300` merge) | `4096` (`5120`) | **`81.29%`** (`1,138/1,400`) `[79.16, 83.24]` | `68.79%` / `68.64%` (**`+12.50` / `+12.65 pp`**) | **`0.07%`** (**`0`**) | `31.00%` | `1,996.1` | `54.83` | `93.0` (2× `94 °C` pauses) |
-| **LiveCodeBench v6** | `test6.jsonl` (`175`, 2025-01..04) | `2560` (`4096`) | **`49.14%` Pass@1** (`86/175`) `[41.83, 56.49]` (`100%` easy / `50%` med / `21.3%` hard) | New un-saturated frontier (beyond `93.3%` HE+) | `9.14%` (**`0`**) | `72.57%` | `2,563.7` | `73.16` | `91.0` |
+| **LiveCodeBench v6** | `test6.jsonl` (`175`, 2025-01..04) | `2560` (`4096`) | `49.14%` Pass@1 (`86/175`) `[41.83, 56.49]` (`100%` easy / `50%` med / `21.3%` hard) | New un-saturated frontier (beyond `93.3%` HE+) | `9.14%` (**`0`**) | `72.57%` | `2,563.7` | `73.16` | `91.0` |
+| **LiveCodeBench v6** | `test6.jsonl` (`175`, 2025-01..04) | **`6144`** (`7680`) | **`53.14%` Pass@1** (`93/175`) `[45.76, 60.39]` (`97.7%` easy / **`57.7%` med** / **`26.3%` hard**) | **`+4.00 pp`** vs. `B=2560` (`+7.7 pp` med / `+5.0 pp` hard) | `3.43%` (**`0`**) | `66.29%` | `4,981.0` | `141.34` | **`90.0`** (`145 W`) |
+| **BFCL v4 `multi_turn_base`** | Stateful loop (`200`, 8 envs) | `nothink` (`1024`) | **`66.50%`** (`133/200`) `[59.70, 72.68]` (`2,133` tool calls, `0` parse err) | Official Gorilla stateful multi-turn baseline | **`0.00%`** (`0` err) | — | `760.0` | `25.72` | **`89.0`** (`145 W`) |
+| **BFCL v4 `multi_turn_base`** | Stateful loop (`200`, 8 envs) | **`256`** (`1280`) | **`70.00%`** (`140/200`) `[63.32, 75.93]` (`2,286` tool calls, `0` parse err) | **`+3.50 pp`** vs. `nothink` (validates `tools` `B=256` tier) | **`0.00%`** (`0` err) | `10.19%` | `1,841.8` | `46.45` | **`89.0`** (`145 W`) |
 
 ### 4.2 `IFEval` (`n=541`, `B=1536`) — Instruction-Following Recovery
 
@@ -166,26 +174,37 @@ Merging the newly evaluated `1,100` items (`82.45%`, `0` truncations) with the e
 | **Psychology** | 82.0% | 85.0% | **89.0%** | `+7.0 pp` | `+4.0 pp` | 17% | New 1,100 |
 | **Full 1,400 Overall** | **68.79%** (`963/1400`) | **68.64%** (`961/1400`) | **`81.29%` (`1,138/1,400`)** | **`+12.50 pp`** | **`+12.65 pp`** | **31.0%** | **Complete 14-Cat** |
 
-### 4.5 `LiveCodeBench v6` (`test6.jsonl`, `n=175`, 2025-01-04..2025-04-06, `B=2560`)
+### 4.5 `LiveCodeBench v6` (`test6.jsonl`, `n=175`, 2025-01-04..2025-04-06, `B=2560` vs. `B=6144`)
 
 Evaluated on the uncontaminated 2025 `test6.jsonl` release (`112` AtCoder/Codeforces `stdin` + `63` LeetCode `functional` problems) in isolated Python subprocesses against all public + private test suites:
 
-| Breakdown | Passed / Total | Pass@1 (95% Wilson CI) |
-|---|---:|---:|
-| **Easy** | **`43 / 43`** | **`100.00%`** `[91.80, 100.00]` |
-| **Medium** | **`26 / 52`** | **`50.00%`** `[36.89, 63.11]` |
-| **Hard** | **`17 / 80`** | **`21.25%`** `[13.71, 31.42]` |
-| **Functional (LeetCode)** | `43 / 63` | `68.25%` |
-| **Stdin (AtCoder / Codeforces)** | `43 / 112` | `38.39%` |
-| **Overall (`test6.jsonl`, `B=2560`)** | **`86 / 175`** | **`49.14%`** `[41.83, 56.49]` |
+| Breakdown (`n`) | `B=2560` (`max_tokens=4096`, `160 W`) | **`B=6144` (`max_tokens=7680`, `145 W`)** | Delta (`B=6144` vs. `2560`) |
+|---|---:|---:|---:|
+| **Easy (`43`)** | **`100.00%`** (`43/43`) | `97.67%` (`42/43`) | `-2.33 pp` |
+| **Medium (`52`)** | `50.00%` (`26/52`) | **`57.69%`** (`30/52`) | **`+7.69 pp`** (`+4`) |
+| **Hard (`80`)** | `21.25%` (`17/80`) | **`26.25%`** (`21/80`) | **`+5.00 pp`** (`+4`) |
+| **Functional / LeetCode (`63`)** | `68.25%` (`43/63`) | **`71.43%`** (`45/63`) | `+3.18 pp` |
+| **Stdin / AtCoder & CF (`112`)** | `38.39%` (`43/112`) | **`42.86%`** (`48/112`) | `+4.47 pp` |
+| **Overall (`175`)** | `49.14%` (`86/175`) `[41.83, 56.49]` | **`53.14%` (`93/175`) `[45.76, 60.39]`** | **`+4.00 pp`** (`+7`) |
 
-*Key insight:* RC12 solves **100% (`43/43`) of 2025 contest Easy problems** and **`68.25%` of LeetCode-style functional problems** at `B=2560`. Because `72.57%` (`127/175`) of `test6.jsonl` problems hit the `B=2560` thinking budget (and `45.7%` of `test6.jsonl` is rated `hard`), competitive-programming workloads are a strong candidate for `B=6144–12288` when maximum hard-problem Pass@1 is desired, while `B=2560` remains ideal for everyday software engineering (`HumanEval+ 93.29%`, `MBPP+ 80.69%`, `100%` LiveCodeBench Easy).
+*Key insights:* Expanding the thinking cap from `B=2560` to `B=6144` unlocked `+4` Medium and `+4` Hard 2025 competitive-programming solutions (`53.14%` overall, `71.43%` functional), cut truncation from `9.14%` → `3.43%`, and — running under the persistent `145 W` power cap — sustained `37.37 tok/s` per slot (slightly faster than the `160 W` `B=2560` run's `37.03 tok/s`) while capping peak junction at **`90.0 °C`** (`0` pauses over `3.45 h` and `871,683` tokens).
+
+### 4.6 `BFCL v4 multi_turn_base` (`n=200`, Official Gorilla Stateful Simulator, `nothink` vs. `B=256`)
+
+Evaluated end-to-end against the official Gorilla `bfcl_eval` v4 stateful multi-turn environments (8 backend classes: `GorillaFileSystem`, `MathAPI`, `MessageAPI`, `TicketAPI`, `TradingBot`, `TravelAPI`, `TwitterAPI`, `VehicleControlAPI`; `18–39` live OpenAI tools/item; `200/200` ground-truth self-test verified) with `cache_prompt: true` and strict state + execution-response grading via `multi_turn_checker`:
+
+| Mode | Accuracy (`n=200`, 95% CI) | Total Tool-Loop Calls (`mean/item`) | Mean Comp Tok / Wall | Parse Errs / Leaked Tags / Truncs | Error Breakdown (`state` / `resp` / `empty_turn`) | Peak J (`145 W`) |
+|---|---:|---:|---:|---:|---|---:|
+| **`nothink`** (`max_tokens=1024`) | `66.50%` (`133/200`) `[59.70, 72.68]` | `2,133` (`10.66`) | `760.0` / **`25.72 s`** | **`0 / 0 / 0`** | `41` / `18` / `8` | `89.0 °C` (`0` pauses) |
+| **`think_b256`** (`B=256`, `max_tokens=1280`) | **`70.00%` (`140/200`) `[63.32, 75.93]`** | `2,286` (`11.43`) | `1,841.8` / `46.45 s` | **`0 / 0 / 0`** | `37` / `13` / `10` | `89.0 °C` (`0` pauses) |
+
+*Key insight:* Across **`4,419` live multi-turn tool-calling turns**, RC12 achieved **`0` JSON parse errors, `0` leaked tags, and `0` truncations**. Compact `B=256` thinking lifts multi-turn stateful execution accuracy by **`+3.50 pp`** (`66.50% → 70.00%`) while staying `10.19%` budget-hit — directly validating the `tools` (`B=256`) tier alongside fast `nothink` (`1.81×` faster wall latency) in Hermes's `bonsai_tiers` delegation plugin.
 
 ---
 
 ## 5. Complete RC12 Capability Profile (December 5–9, 2026)
 
-Combining all three evaluation waves on immutable RC12 (`1b0c4351c`, `6.22 GB`, `1.75 bpw`) — over **`20,100` evaluated API items** — establishes the complete dual-mode capability envelope:
+Combining all evaluation waves on immutable RC12 (`1b0c4351c`, `6.22 GB`, `1.75 bpw`) — over **`20,650` evaluated API items** — establishes the complete dual-mode capability envelope:
 
 | Benchmark | `nothink` (`enable_thinking: false`) | Uncapped `think` (Dec 5) | **Budget-Capped `think` (Dec 8–9)** | Optimal Budget |
 |---|---:|---:|---:|---|
@@ -197,8 +216,9 @@ Combining all three evaluation waves on immutable RC12 (`1b0c4351c`, `6.22 GB`, 
 | **MMLU-Pro Full 1,400** (`14` cats, `seed=42`) | `68.79%` | `68.64%` | **`81.29%`** (`14/14` cat wins, `0.07%` tr, `0` empty) | `B=4096` |
 | **HumanEval / HumanEval+** (`n=164`, EvalPlus) | `95.73% / 91.46%` | `83.54% / 82.32%` | **`97.56% / 93.29%`** (`0.0%` tr) | `B=2560` |
 | **MBPP / MBPP+** (`n=378`, EvalPlus) | `89.68% / 77.25%` | `76.72% / 70.37%` | **`93.65% / 80.69%`** (`0.26%` tr, `0` empty) | `B=2560` |
-| **LiveCodeBench v6** (`n=175`, 2025-01..04) | — | — | **`49.14%`** (`100%` Easy / `50%` Med / `21.3%` Hard) | `B=2560` (higher for Hard) |
-| **BFCL v3** (`1,240` full / `440` `par+irr`) | `90.81%` (`86.59%` 440) | `90.94%` (`85.68%` 440) | **`88.41%` 440** (`90.5%` par / `86.7%` irr, `0` err) | `nothink` / `B=256` |
+| **LiveCodeBench v6** (`n=175`, 2025-01..04) | — | — | **`53.14%`** (`B=6144`: `97.7%` Easy / `57.7%` Med / `26.3%` Hard) / `49.14%` (`B=2560`) | `B=2560`–`6144` |
+| **BFCL v3 Single-Turn** (`1,240` / `440` `par+irr`) | `90.81%` (`86.59%` 440) | `90.94%` (`85.68%` 440) | **`88.41%` 440** (`90.5%` par / `86.7%` irr, `0` err) | `nothink` / `B=256` |
+| **BFCL v4 `multi_turn_base`** (`n=200`, stateful) | `66.50%` (`0` err, `25.7 s`) | — | **`70.00%`** (`B=256`, `+3.5 pp`, `0` err across `2,286` calls) | `nothink` / `B=256` |
 | **RULER Long-Context** (`8K → 48K`, 8 tasks) | **`98.40% → 96.68%`** | `73.5%` (16K) / `71.5%` (48K) | — (route `nothink`; `think` lifts 48K QA `88→96%`) | `nothink` |
 
 ---

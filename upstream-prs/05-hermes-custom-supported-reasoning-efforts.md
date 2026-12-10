@@ -1,11 +1,15 @@
-# PR Draft #5 (`NousResearch/hermes-agent`) — Independent Repo (Unblocked)
+# PR Draft #5 (`NousResearch/hermes-agent`) — Already Resolved Upstream (`#164122`)
 
 - **Target repository:** `NousResearch/hermes-agent` (`main`)
-- **Status:** Independent of `ggml-org/llama.cpp#34104` — can be opened anytime once you fork `NousResearch/hermes-agent`.
-- **Suggested branch:** `feat/custom-supported-reasoning-efforts`
-- **Source provenance:** Generalized from [01-bonsai-rc12-reasoning-effort-clamp.patch](../hermes-patches/01-bonsai-rc12-reasoning-effort-clamp.patch) (replaces the local `bonsai-rc12` alias check with a clean user-configurable YAML field).
+- **Status:** **No PR needed — already merged upstream in `#164122`!**
+- **Verified against upstream `main` (Dec 10, 2026):**
+  1. `agent/reasoning_effort.py` now includes `declared_reasoning_efforts()` / `explicit_route_efforts()`, allowing any custom provider model to declare `providers.<name>.models.<model>.reasoning_efforts: [none, low, medium, xhigh]` (or `custom_providers[].models.<model>.reasoning_efforts`) in `config.yaml` — clamping across Chat Completions, Responses/Codex, auxiliary calls, `/reasoning`, and Desktop inventory (pinned by `tests/agent/test_custom_model_reasoning_efforts_override.py`).
+  2. `agent/turn_recovery.py` (`_recover_rejected_effort` + `rejection_listed_efforts`) now automatically parses `llama-server`'s `supported levels: low, medium, xhigh` HTTP 400 message and retries with the clamped level.
+- **Takeaway for URI:** Our local `v0.23.6-inference-ui` patch ([01-bonsai-rc12-reasoning-effort-clamp.patch](../hermes-patches/01-bonsai-rc12-reasoning-effort-clamp.patch)) is only needed on `v0.23.6`. Once URI upgrades to a Hermes release containing `#164122`, drop the patch and declare `reasoning_efforts: [none, low, medium, xhigh]` under `providers.<name>.models.bonsai-rc12`.
 
 ---
+
+## Original Draft Notes (Archived for Provenance)
 
 ## PR Title
 
